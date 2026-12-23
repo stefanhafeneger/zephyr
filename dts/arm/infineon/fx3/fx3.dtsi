@@ -106,6 +106,14 @@
 			clocks = <&osc>;
 		};
 
+		/* Watchdog: GCTL watchdog timer 1, TRM 10.5.5/10.5.7. CS is shared with timer0. */
+		wdt0: watchdog@e005001c {
+			compatible = "infineon,fx3-watchdog";
+			reg = <0xe005001c 0x4>, <0xe0050014 0x4>;
+			reg-names = "counter", "cs";
+			clocks = <&osc>;
+		};
+
 		/* Simple GPIO: GPIO_SIMPLE registers, TRM 10.22.1. GPIO0-60. */
 		gpio0: gpio@e0001100 {
 			compatible = "infineon,fx3-gpio";

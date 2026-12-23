@@ -23,3 +23,12 @@ config WDT_INFINEON_WINDOW
 	help
 	  Enable the native driver for the window watchdog of Infineon
 	  TRAVEO T2G devices.
+
+config WDT_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 watchdog driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_WATCHDOG_ENABLED
+	select HAS_WDT_DISABLE_AT_BOOT
+	help
+	  Watchdog on GCTL watchdog timer 1 of the EZ-USB FX3. It resets the
+	  whole chip; there is one timeout and no pre-reset callback.

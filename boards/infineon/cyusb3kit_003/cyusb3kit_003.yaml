@@ -13,6 +13,7 @@ supported:
   - spi
   - eeprom
   - uart
+  - watchdog
 ram: 500
 flash: 512
 vendor: infineon
