@@ -82,6 +82,14 @@
 			compatible = "mmio-sram";
 		};
 
+		/* Pin functions, pulls and drive strength: GCTL_IOMATRIX to GCTL_WPD_CFG,
+		 * TRM 10.4.1-10.4.6.
+		 */
+		pinctrl: pin-controller@e0051008 {
+			compatible = "infineon,fx3-pinctrl";
+			reg = <0xe0051008 0x28>;
+		};
+
 		/* Peripheral clocks: GCTL clock registers, TRM 10.4.11-10.4.20. */
 		gctl_clk: clock-controller@e0052000 {
 			compatible = "infineon,fx3-clock";
