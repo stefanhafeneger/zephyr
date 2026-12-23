@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_CYUSB3KIT_003
+	select SOC_CYUSB3014

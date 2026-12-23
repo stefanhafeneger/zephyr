@@ -1,0 +1,63 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * EZ-USB FX3 SuperSpeed Explorer Kit (CYUSB3KIT-003).
+ * The FX3 on the kit is a CYUSB3014-BZXC (kit BOM).
+ */
+
+/dts-v1/;
+
+#include <arm/infineon/fx3/cyusb3014.dtsi>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
+#include "cyusb3kit_003-pinctrl.dtsi"
+
+/ {
+	model = "EZ-USB FX3 SuperSpeed Explorer Kit (CYUSB3KIT-003)";
+	compatible = "infineon,cyusb3kit-003";
+
+	aliases {
+		led0 = &led2;
+		sw0 = &sw2;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* LED2 on GPIO54, active low (kit user guide 4.6.6). */
+		led2: led_2 {
+			gpios = <&gpio1 22 GPIO_ACTIVE_LOW>;
+			label = "LED2";
+		};
+	};
+
+	buttons {
+		compatible = "gpio-keys";
+
+		/* SW2 on GPIO45, external pull-up R64, low when pressed (schematic sheet 3). */
+		sw2: button_2 {
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+			label = "SW2";
+			zephyr,code = <INPUT_KEY_0>;
+		};
+	};
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+	};
+};
+
+/* GPIO55 (TX) and GPIO56 (RX) go to the kit's USB-serial chip (user guide 4.6.3). */
+&gpio1 {
+	status = "okay";
+};
+
+&uart0 {
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&uart0_default>;
+	pinctrl-names = "default";
+};

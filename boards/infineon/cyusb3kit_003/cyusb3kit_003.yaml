@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+identifier: cyusb3kit_003
+name: EZ-USB FX3 SuperSpeed Explorer Kit (CYUSB3KIT-003)
+type: mcu
+arch: arm
+toolchain:
+  - zephyr
+supported:
+  - gpio
+  - uart
+ram: 500
+flash: 512
+vendor: infineon

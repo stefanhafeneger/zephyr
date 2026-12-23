@@ -1,0 +1,16 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <zephyr/dt-bindings/pinctrl/infineon-fx3-pinctrl.h>
+
+&pinctrl {
+	/* UART to the USB-serial bridge (kit user guide 4.6.3); no flow control. */
+	uart0_default: uart0_default {
+		group1 {
+			pinmux = <FX3_PINMUX(55, FX3_FUNC_UART_TX)>,
+				 <FX3_PINMUX(56, FX3_FUNC_UART_RX)>;
+		};
+	};
+};
