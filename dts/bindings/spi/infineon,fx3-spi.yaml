@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 SPI controller (controller mode only).
+
+  The SPI pins (GPIO53-56) are shared with the UART; see the pin controller
+  binding for the combinations the IO matrix allows.
+
+compatible: "infineon,fx3-spi"
+
+include: [spi-controller.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  dmas:
+    description: |
+      Egress and ingress sockets of the serial-peripheral DMA adapter
+      (sockets 4 and 7), for DMA mode with 8-bit words. Without them the
+      driver uses register mode.
+
+  dma-names:
+    description: '"tx", "rx"'

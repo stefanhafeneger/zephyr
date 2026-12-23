@@ -13,4 +13,18 @@
 				 <FX3_PINMUX(56, FX3_FUNC_UART_RX)>;
 		};
 	};
+
+	/*
+	 * SPI on GPIO53-56. Using it moves the UART off these pins (to GPIO46-49,
+	 * datasheet Table 7), away from the USB-serial chip, so spi0 is disabled
+	 * by default.
+	 */
+	spi0_default: spi0_default {
+		group1 {
+			pinmux = <FX3_PINMUX(53, FX3_FUNC_SPI_SCK)>,
+				 <FX3_PINMUX(54, FX3_FUNC_SPI_SSN)>,
+				 <FX3_PINMUX(55, FX3_FUNC_SPI_MISO)>,
+				 <FX3_PINMUX(56, FX3_FUNC_SPI_MOSI)>;
+		};
+	};
 };

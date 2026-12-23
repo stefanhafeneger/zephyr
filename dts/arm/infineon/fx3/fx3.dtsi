@@ -173,6 +173,19 @@
 			status = "disabled";
 		};
 
+		/* LPP SPI: TRM 10.21 (0xE0000C00-0xE0000FFF), VIC source 17. */
+		spi0: spi@e0000c00 {
+			compatible = "infineon,fx3-spi";
+			reg = <0xe0000c00 0x400>;
+			interrupts = <17 0>;
+			clocks = <&gctl_clk FX3_CLK_SPI>;
+			dmas = <&lpp_dma 4>, <&lpp_dma 7>;
+			dma-names = "tx", "rx";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		/* LPP UART: TRM 10.20 (0xE0000800-0xE0000BFF). */
 		uart0: serial@e0000800 {
 			compatible = "infineon,fx3-uart";
