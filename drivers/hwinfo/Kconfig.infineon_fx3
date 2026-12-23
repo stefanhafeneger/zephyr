@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config HWINFO_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 reset cause"
+	default y
+	depends on SOC_FAMILY_INFINEON_FX3
+	select HWINFO_HAS_DRIVER
+	help
+	  Reset cause from the EZ-USB FX3's GCTL_CONTROL register. The FX3
+	  has no unique device ID.
