@@ -129,6 +129,19 @@
 			status = "disabled";
 		};
 
+		/* LPP I2C: TRM 10.19 (0xE0000400-0xE00007FF), VIC source 15. */
+		i2c0: i2c@e0000400 {
+			compatible = "infineon,fx3-i2c";
+			reg = <0xe0000400 0x400>;
+			interrupts = <15 0>;
+			clocks = <&gctl_clk FX3_CLK_I2C>;
+			dmas = <&lpp_dma 2>, <&lpp_dma 5>;
+			dma-names = "tx", "rx";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		/*
 		 * LPP DMA adapter: socket registers TRM 10.25 (0xE0008000, 0x80 per
 		 * socket), adapter registers 10.26 (0xE000FF00); VIC source 20

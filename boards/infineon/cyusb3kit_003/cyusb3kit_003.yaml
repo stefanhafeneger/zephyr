@@ -9,6 +9,8 @@ toolchain:
   - zephyr
 supported:
   - gpio
+  - i2c
+  - eeprom
   - uart
 ram: 500
 flash: 512
