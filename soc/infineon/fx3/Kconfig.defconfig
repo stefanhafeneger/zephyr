@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+# Infineon (Cypress) EZ-USB FX3
+
+if SOC_FAMILY_INFINEON_FX3
+
+# The firmware is loaded into and runs from system RAM; there is no flash.
+configdefault XIP
+	default n
+
+# The PL192 VIC has 32 inputs; the FX3 uses vectors 0-21
+# (CY_U3P_VIC_NUM_VECTORS in the SDK's cyu3vic.h).
+config NUM_IRQS
+	default 22
+
+# Cache API and boot-time ICache enable (arch_cache_init).
+configdefault CACHE_MANAGEMENT
+	default y
+
+# The read-only flat translation table the FX3 provides (SDK cyu3mmu.h,
+# CYU3P_GCTL_PAGE_TABLE_ADDR): sections for the TCMs, system RAM
+# (write-back), MMIO (bufferable), the boot ROM and the VIC; the rest faults.
+config ARM9_TRANSLATION_TABLE_ADDR
+	default 0xe0058000
+
+# System timer: GCTL watchdog timer 0. Nominally 32768 Hz; the driver reads
+# the actual rate (backup clock) from the hardware at boot.
+config SYS_CLOCK_HW_CYCLES_PER_SEC
+	default 32768
+
+# Without the tickless kernel every tick is an interrupt: tick slower then.
+config SYS_CLOCK_TICKS_PER_SEC
+	default 1024 if !TICKLESS_KERNEL
+	default 32768
+
+endif # SOC_FAMILY_INFINEON_FX3

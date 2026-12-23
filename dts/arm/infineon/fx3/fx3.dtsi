@@ -1,0 +1,84 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Infineon (Cypress) EZ-USB FX3 (CYUSB301x)
+ *
+ * Memory map: FX3 Technical Reference Manual (001-76074 Rev. *F), Figure 3-2.
+ */
+
+#include <mem.h>
+#include <arm/armv5.dtsi>
+
+/ {
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,arm926ej-s";
+			reg = <0>;
+			cpu-power-states = <&suspend>;
+		};
+
+		/*
+		 * Suspend (L1, TRM 4.3.2): PLLs off. Without a 32 kHz clock input
+		 * the system timer stops in it, so the SoC locks it out of the PM
+		 * policy: it is entered only with pm_state_force(), and woken by
+		 * the sources set with fx3_pm_wakeup_set() (soc/infineon/fx3).
+		 * Latency and residency are guesses.
+		 */
+		power-states {
+			suspend: suspend {
+				compatible = "zephyr,power-state";
+				power-state-name = "suspend-to-idle";
+				min-residency-us = <10000>;
+				exit-latency-us = <1000>;
+			};
+		};
+	};
+
+	clocks {
+		/* Reference clock: the FX3 supports only 19.2 MHz (TRM 10.4.11). */
+		osc: osc {
+			compatible = "fixed-clock";
+			clock-frequency = <19200000>;
+			#clock-cells = <0>;
+		};
+	};
+
+	soc {
+		interrupt-parent = <&vic>;
+
+		/* PL192 VIC: TRM 10.3. Sources 0-21 are used (SDK cyu3vic.h). */
+		vic: interrupt-controller@fffff000 {
+			compatible = "arm,pl192-vic";
+			reg = <0xfffff000 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		/* 16 KB instruction TCM: exception vectors and ISR code. Not usable for DMA. */
+		itcm: memory@0 {
+			compatible = "zephyr,memory-region", "mmio-sram";
+			reg = <0x00000000 DT_SIZE_K(16)>;
+			zephyr,memory-region = "ITCM";
+		};
+
+		/* 8 KB data TCM: stacks and ISR data. Not usable for DMA. */
+		dtcm: memory@10000000 {
+			compatible = "zephyr,memory-region", "mmio-sram";
+			reg = <0x10000000 DT_SIZE_K(8)>;
+			zephyr,memory-region = "DTCM";
+		};
+
+		/*
+		 * System RAM. The first 12 KB (0x40000000-0x40002FFF) hold the hardware's
+		 * DMA descriptors, so Zephyr gets the rest. The size is set per part.
+		 */
+		sram0: memory@40003000 {
+			compatible = "mmio-sram";
+		};
+	};
+};

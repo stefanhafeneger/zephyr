@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+# Infineon (Cypress) EZ-USB FX3
+
+config SOC_FAMILY_INFINEON_FX3
+	bool
+
+config SOC_FAMILY
+	default "infineon_fx3" if SOC_FAMILY_INFINEON_FX3
+
+config SOC_SERIES_FX3
+	bool
+	select SOC_FAMILY_INFINEON_FX3
+
+config SOC_SERIES
+	default "fx3" if SOC_SERIES_FX3
+
+config SOC_CYUSB3014
+	bool
+	select SOC_SERIES_FX3
+	help
+	  CYUSB3014: EZ-USB FX3 with 512 KB of system RAM.
+
+config SOC
+	default "cyusb3014" if SOC_CYUSB3014

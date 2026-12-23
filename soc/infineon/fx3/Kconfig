@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+# Infineon (Cypress) EZ-USB FX3
+
+config SOC_FAMILY_INFINEON_FX3
+	select ARM
+	select CPU_ARM926EJ_S
+	# PL192 VIC, not a GIC or NVIC: the SoC forwards its IRQ hooks to the VIC driver.
+	select ARM_CUSTOM_INTERRUPT_CONTROLLER
+	# A fixed flat translation table in GCTL (TRM 2.3.1.4, SDK cyu3mmu.h).
+	select ARM9_FLAT_MMU
+	select HAS_PM
+	select HAS_POWEROFF
