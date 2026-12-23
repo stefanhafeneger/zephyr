@@ -159,5 +159,16 @@
 			#dma-cells = <1>;
 			status = "disabled";
 		};
+
+		/* LPP UART: TRM 10.20 (0xE0000800-0xE0000BFF). */
+		uart0: serial@e0000800 {
+			compatible = "infineon,fx3-uart";
+			reg = <0xe0000800 0x400>;
+			interrupts = <18 0>;
+			clocks = <&gctl_clk FX3_CLK_UART>;
+			dmas = <&lpp_dma 3>, <&lpp_dma 6>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
 	};
 };
