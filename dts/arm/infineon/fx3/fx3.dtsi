@@ -80,5 +80,13 @@
 		sram0: memory@40003000 {
 			compatible = "mmio-sram";
 		};
+
+		/* System timer: GCTL watchdog timer 0, TRM 10.5.5/10.5.6. */
+		timer0: timer@e0050014 {
+			compatible = "infineon,fx3-timer";
+			reg = <0xe0050014 0x8>;
+			interrupts = <4 0>;
+			clocks = <&osc>;
+		};
 	};
 };

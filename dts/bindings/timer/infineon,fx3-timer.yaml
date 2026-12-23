@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 watchdog timer 0, used as the system timer.
+
+  reg covers GCTL_WATCHDOG_CS and GCTL_WATCHDOG_TIMER0. clocks is the
+  reference clock the backup 32 kHz clock is derived from.
+
+compatible: "infineon,fx3-timer"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true

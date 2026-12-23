@@ -1,0 +1,14 @@
+# Infineon EZ-USB FX3 system timer
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config INFINEON_FX3_TIMER
+	bool "Infineon EZ-USB FX3 system timer"
+	default y
+	depends on DT_HAS_INFINEON_FX3_TIMER_ENABLED
+	select TICKLESS_CAPABLE
+	select TIMER_READS_ITS_FREQUENCY_AT_RUNTIME
+	help
+	  Tickless system timer on GCTL watchdog timer 0 of the EZ-USB FX3. Its
+	  frequency (32768 Hz, or the backup clock derived from the reference
+	  clock) is read from the hardware at boot.
