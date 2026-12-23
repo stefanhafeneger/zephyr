@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config COUNTER_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 counter on a complex GPIO"
+	default y
+	depends on DT_HAS_INFINEON_FX3_COUNTER_ENABLED
+	select CLOCK_CONTROL
+	select SOC_INFINEON_FX3_GPIO_IRQ
+	help
+	  Counter on one of the EZ-USB FX3's complex GPIO structures, running
+	  from the GPIO fast clock, with a top value and top callback but no
+	  alarm channels.

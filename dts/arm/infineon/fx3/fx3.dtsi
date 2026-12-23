@@ -124,6 +124,15 @@
 			status = "disabled";
 		};
 
+		/* Complex GPIO structure 7 as a counter: TRM 8.9.2, 10.23. */
+		counter0: counter@e0001070 {
+			compatible = "infineon,fx3-counter";
+			reg = <0xe0001070 0x10>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
 		/* Simple GPIO: GPIO_SIMPLE registers, TRM 10.22.1. GPIO0-60. */
 		gpio0: gpio@e0001100 {
 			compatible = "infineon,fx3-gpio";
