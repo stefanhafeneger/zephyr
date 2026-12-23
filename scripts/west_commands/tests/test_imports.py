@@ -37,6 +37,7 @@ def test_runner_imports():
         'ecpprog',
         'esp32',
         'ezflashcli',
+        'fx3',
         'gd32isp',
         'hi3861',
         'hifive1',
