@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 GPIF II (PIB) DMA adapter.
+
+  A channel is one of the adapter's 32 sockets. A GPIF II thread reaches a
+  socket through GPIF_THREAD_CONFIG. Sockets 0-15 go either way, 16-31 are
+  ingress only; the direction is the one dma_config() asks for. The cell
+  is the socket number, for example dmas = <&pib_dma 0>.
+
+compatible: "infineon,fx3-pib-dma"
+
+include: dma-controller.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  dma-channels:
+    const: 32
+
+  "#dma-cells":
+    const: 1
+
+dma-cells:
+  - channel

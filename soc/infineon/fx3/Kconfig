@@ -12,3 +12,10 @@ config SOC_FAMILY_INFINEON_FX3
 	select ARM9_FLAT_MMU
 	select HAS_PM
 	select HAS_POWEROFF
+
+config SOC_INFINEON_FX3_DMA
+	bool
+	depends on SOC_FAMILY_INFINEON_FX3
+	help
+	  DMA descriptor allocator and socket helpers (fx3_dma.h), shared by the
+	  drivers that use the FX3 DMA fabric. Selected by those drivers.

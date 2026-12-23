@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config DMA_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 DMA driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_DMA_ENABLED || DT_HAS_INFINEON_FX3_PIB_DMA_ENABLED
+	select SOC_INFINEON_FX3_DMA
+	help
+	  DMA through the EZ-USB FX3 serial-peripheral (LPP) DMA adapter, for
+	  the I2S, I2C, UART and SPI sockets, and the GPIF II (PIB) DMA
+	  adapter.
+
+config DMA_INFINEON_FX3_DESCRIPTORS
+	int "Descriptors per channel"
+	default 8
+	range 2 64
+	depends on DMA_INFINEON_FX3
+	help
+	  Size of each channel's descriptor ring: the most blocks that can be
+	  queued on one channel at a time.

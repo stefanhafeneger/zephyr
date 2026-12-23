@@ -105,5 +105,36 @@
 			interrupts = <4 0>;
 			clocks = <&osc>;
 		};
+
+		/*
+		 * LPP DMA adapter: socket registers TRM 10.25 (0xE0008000, 0x80 per
+		 * socket), adapter registers 10.26 (0xE000FF00); VIC source 20
+		 * (Table 5-4). Channel = socket, fixed per peripheral (Table 5-2).
+		 */
+		lpp_dma: dma-controller@e0008000 {
+			compatible = "infineon,fx3-dma";
+			reg = <0xe0008000 0x8000>;
+			interrupts = <20 0>;
+			dma-channels = <8>;
+			#dma-cells = <1>;
+		};
+
+		/*
+		 * PIB block with GPIF II: TRM 10.6-10.7 (PIB_CONFIG 0xE0010000,
+		 * GPIF 0xE0014000, waveforms 0xE0015000-0xE0016FFF, PIB_POWER
+		 * 0xE0017F04), VIC sources 6 (GPIF_DMA) and 7 (GPIF_CORE).
+		 */
+		/*
+		 * GPIF II (PIB) DMA adapter: sockets at 0xE0018000 (pib_regs.h),
+		 * VIC source 6 GPIF_DMA (Table 5-4); 32 sockets (Table 5-2).
+		 */
+		pib_dma: dma-controller@e0018000 {
+			compatible = "infineon,fx3-pib-dma";
+			reg = <0xe0018000 0x8000>;
+			interrupts = <6 0>;
+			dma-channels = <32>;
+			#dma-cells = <1>;
+			status = "disabled";
+		};
 	};
 };
