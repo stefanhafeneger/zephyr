@@ -9,6 +9,7 @@ config CPU_ARM926EJ_S
 	select ARMV5TEJ
 	select CPU_AARCH32_ARM9
 	select CPU_HAS_MMU
+	select CPU_HAS_ICACHE
 	help
 	  This option signifies the use of a ARM926EJ-S CPU.
 
@@ -61,6 +62,21 @@ config ARMV5_SYS_STACK_SIZE
 	default 1024
 	help
 	  This option specifies the size of the stack used by the system mode.
+
+config ARM9_FLAT_MMU
+	bool
+	select CPU_HAS_DCACHE
+	help
+	  Turn the MMU on at boot with a fixed, flat (VA = PA) first-level
+	  translation table that the SoC provides at
+	  ARM9_TRANSLATION_TABLE_ADDR. The DCache works only with the MMU on,
+	  so this also makes it available.
+
+config ARM9_TRANSLATION_TABLE_ADDR
+	hex
+	depends on ARM9_FLAT_MMU
+	help
+	  Address of the SoC's first-level translation table (16 KB aligned).
 
 config GEN_ISR_TABLES
 	default y

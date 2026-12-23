@@ -23,5 +23,11 @@ _ASM_FILE_PROLOGUE
 GTEXT(z_SysNmiOnReset)
 
 SECTION_FUNC(TEXT, z_SysNmiOnReset)
+#if defined(CONFIG_CPU_ARM9)
+    /* ARMv5 has no WFI; the ARM926EJ-S waits for an interrupt via CP15 c7, c0, 4. */
+    mov r0, #0
+    mcr p15, 0, r0, c7, c0, 4
+#else
     wfi
+#endif
     b z_SysNmiOnReset
