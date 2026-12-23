@@ -24,6 +24,10 @@ configdefault CACHE_MANAGEMENT
 config ARM9_TRANSLATION_TABLE_ADDR
 	default 0xe0058000
 
+# UART and GPIO clocks come from the GCTL clock controller.
+configdefault CLOCK_CONTROL
+	default y
+
 # System timer: GCTL watchdog timer 0. Nominally 32768 Hz; the driver reads
 # the actual rate (backup clock) from the hardware at boot.
 config SYS_CLOCK_HW_CYCLES_PER_SEC

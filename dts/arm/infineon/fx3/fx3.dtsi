@@ -8,6 +8,7 @@
  */
 
 #include <mem.h>
+#include <zephyr/dt-bindings/clock/infineon_fx3_clock.h>
 #include <arm/armv5.dtsi>
 
 / {
@@ -79,6 +80,14 @@
 		 */
 		sram0: memory@40003000 {
 			compatible = "mmio-sram";
+		};
+
+		/* Peripheral clocks: GCTL clock registers, TRM 10.4.11-10.4.20. */
+		gctl_clk: clock-controller@e0052000 {
+			compatible = "infineon,fx3-clock";
+			reg = <0xe0052000 0x40>;
+			clocks = <&osc>;
+			#clock-cells = <1>;
 		};
 
 		/* System timer: GCTL watchdog timer 0, TRM 10.5.5/10.5.6. */
