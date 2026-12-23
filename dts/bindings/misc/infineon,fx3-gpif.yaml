@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 GPIF II, the programmable parallel interface of the
+  processor port (PIB) block.
+
+  Its pins are selected with FX3_FUNC_GPIF in a pinctrl state; see the pin
+  controller binding. The state machine clock, when the interface uses its
+  internal clock, is the PIB core clock (FX3_CLK_PIB).
+
+compatible: "infineon,fx3-gpif"
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+    description: GPIF_DMA and GPIF_CORE (VIC sources 6 and 7)
+
+  clocks:
+    required: true

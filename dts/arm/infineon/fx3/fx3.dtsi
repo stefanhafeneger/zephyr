@@ -213,6 +213,14 @@
 			status = "disabled";
 		};
 
+		gpif: gpif@e0010000 {
+			compatible = "infineon,fx3-gpif";
+			reg = <0xe0010000 0x8000>;
+			interrupts = <6 0>, <7 0>;
+			clocks = <&gctl_clk FX3_CLK_PIB>;
+			status = "disabled";
+		};
+
 		/* LPP SPI: TRM 10.21 (0xE0000C00-0xE0000FFF), VIC source 17. */
 		spi0: spi@e0000c00 {
 			compatible = "infineon,fx3-spi";
