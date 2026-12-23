@@ -114,6 +114,16 @@
 			clocks = <&osc>;
 		};
 
+		/* Complex GPIO PIN structures 0-7 as PWM: TRM 8.9, 10.23. Channel = GPIO number. */
+		pwm0: pwm@e0001000 {
+			compatible = "infineon,fx3-pwm";
+			reg = <0xe0001000 0x80>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
 		/* Simple GPIO: GPIO_SIMPLE registers, TRM 10.22.1. GPIO0-60. */
 		gpio0: gpio@e0001100 {
 			compatible = "infineon,fx3-gpio";
