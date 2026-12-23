@@ -13,6 +13,13 @@ config SOC_FAMILY_INFINEON_FX3
 	select HAS_PM
 	select HAS_POWEROFF
 
+config SOC_INFINEON_FX3_GPIO_IRQ
+	bool
+	depends on SOC_FAMILY_INFINEON_FX3
+	help
+	  Dispatcher for the GPIO block interrupt, shared by the simple GPIO,
+	  the complex GPIO (PWM) and the counter drivers.
+
 config SOC_INFINEON_FX3_DMA
 	bool
 	depends on SOC_FAMILY_INFINEON_FX3

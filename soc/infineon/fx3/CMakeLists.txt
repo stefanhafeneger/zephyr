@@ -9,6 +9,7 @@ if(CONFIG_PM OR CONFIG_POWEROFF)
   zephyr_sources(power.c)
 endif()
 zephyr_sources_ifdef(CONFIG_SOC_INFINEON_FX3_DMA fx3_dma.c)
+zephyr_sources_ifdef(CONFIG_SOC_INFINEON_FX3_GPIO_IRQ fx3_gpio_irq.c)
 
 # Zephyr has no ARMv5 linker script yet; the Cortex-A/R one works for the ARM926EJ-S.
 set(SOC_LINKER_SCRIPT ${ZEPHYR_BASE}/include/zephyr/arch/arm/cortex_a_r/scripts/linker.ld CACHE INTERNAL "")

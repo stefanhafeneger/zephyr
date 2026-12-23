@@ -106,6 +106,29 @@
 			clocks = <&osc>;
 		};
 
+		/* Simple GPIO: GPIO_SIMPLE registers, TRM 10.22.1. GPIO0-60. */
+		gpio0: gpio@e0001100 {
+			compatible = "infineon,fx3-gpio";
+			reg = <0xe0001100 0x80>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <32>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
+		gpio1: gpio@e0001180 {
+			compatible = "infineon,fx3-gpio";
+			reg = <0xe0001180 0x74>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <29>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
 		/*
 		 * LPP DMA adapter: socket registers TRM 10.25 (0xE0008000, 0x80 per
 		 * socket), adapter registers 10.26 (0xE000FF00); VIC source 20
