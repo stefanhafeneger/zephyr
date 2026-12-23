@@ -163,6 +163,19 @@
 			#dma-cells = <1>;
 		};
 
+		/* LPP I2S: TRM 10.18 (0xE0000000-0xE00003FF), VIC source 16. */
+		i2s0: i2s@e0000000 {
+			compatible = "infineon,fx3-i2s";
+			reg = <0xe0000000 0x400>;
+			interrupts = <16 0>;
+			clocks = <&gctl_clk FX3_CLK_I2S>;
+			dmas = <&lpp_dma 0>, <&lpp_dma 1>;
+			dma-names = "tx_left", "tx_right";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		/*
 		 * PIB block with GPIF II: TRM 10.6-10.7 (PIB_CONFIG 0xE0010000,
 		 * GPIF 0xE0014000, waveforms 0xE0015000-0xE0016FFF, PIB_POWER

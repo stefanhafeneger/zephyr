@@ -65,6 +65,12 @@
 	pinctrl-names = "default";
 };
 
+/* I2S on GPIO50-52 and MCLK on GPIO57 (kit connector J7); enable in an overlay. */
+&i2s0 {
+	pinctrl-0 = <&i2s0_default>;
+	pinctrl-names = "default";
+};
+
 /*
  * I2C_SCL/I2C_SDA (GPIO58/59) go to the boot EEPROM U6, an M24M02-DR (2 Mbit),
  * the USB-serial chip and J6 (user guide 4.6.1, schematic). The EEPROM uses

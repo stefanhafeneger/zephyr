@@ -27,4 +27,18 @@
 				 <FX3_PINMUX(56, FX3_FUNC_SPI_MOSI)>;
 		};
 	};
+
+	/*
+	 * I2S on GPIO50-52, MCLK on GPIO57 (datasheet Table 7). Together with the
+	 * UART on GPIO53-56 this selects IO matrix setting 5; GPIO46-49 are then
+	 * not available as GPIOs.
+	 */
+	i2s0_default: i2s0_default {
+		group1 {
+			pinmux = <FX3_PINMUX(50, FX3_FUNC_I2S_CLK)>,
+				 <FX3_PINMUX(51, FX3_FUNC_I2S_SD)>,
+				 <FX3_PINMUX(52, FX3_FUNC_I2S_WS)>,
+				 <FX3_PINMUX(57, FX3_FUNC_I2S_MCLK)>;
+		};
+	};
 };

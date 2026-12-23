@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 I2S transmitter (controller only).
+
+  I2S_CLK, I2S_SD and I2S_WS are on GPIO50-52 and I2S_MCLK on GPIO57; with
+  the UART on GPIO53-56 the pin controller selects the IO matrix setting
+  "PIB_DQ + UART + I2S". clocks is the I2S core clock (4x the bit clock),
+  also driven out on I2S_MCLK.
+
+  With dmas (the LPP DMA adapter's sockets 0 and 1, named tx_left and
+  tx_right) the driver streams through DMA; without it, it feeds the FIFOs
+  from its interrupt.
+
+compatible: "infineon,fx3-i2s"
+
+include: [i2s-controller.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  dmas:
+    description: LPP DMA sockets for the left and right channel.
+
+  dma-names:
+    description: '"tx_left", "tx_right"'
