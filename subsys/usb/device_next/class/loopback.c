@@ -56,16 +56,32 @@ LOG_MODULE_REGISTER(usb_loopback, CONFIG_USBD_LOOPBACK_LOG_LEVEL);
 	(USB_MPS_ADDITIONAL_TRANSACTIONS(LB_HS_ISO_OUT_EP_MPS) != 0 ? 125 : 500)
 
 /*
- * At SuperSpeed a periodic endpoint has the high-speed bytes per interval:
- * packets of up to 1024 bytes, and a burst for the rest.
+ * At SuperSpeed a periodic endpoint sends its bytes per interval in packets
+ * of up to 1024 bytes, in a burst; an isochronous endpoint in up to 16
+ * packets per burst and up to 3 bursts (Mult). Interrupt endpoints use the
+ * high speed TPL.
  */
 #define LB_SS_EP_MPS(tpl)		MIN((tpl), 1024U)
-#define LB_SS_EP_BURST(tpl)		(DIV_ROUND_UP((tpl), 1024U) - 1U)
+#define LB_SS_EP_BURST(tpl, mult)	(DIV_ROUND_UP((tpl), 1024U * (mult)) - 1U)
+
+#define LB_SS_BULK_EP_BURST		(CONFIG_USBD_LOOPBACK_SS_BULK_BURST - 1U)
+
+#define LB_SS_ISO_MULT			CONFIG_USBD_LOOPBACK_SS_ISO_MULT
+#define LB_SS_ISO_IN_EP_TPL		CONFIG_USBD_LOOPBACK_SS_ISO_IN_EP_TPL
+#define LB_SS_ISO_OUT_EP_TPL		CONFIG_USBD_LOOPBACK_SS_ISO_OUT_EP_TPL
+#define LB_SS_ISO_EP_INTERVAL(tpl)	((tpl) > 1024U ? 125 : 500)
+
+BUILD_ASSERT(LB_SS_EP_BURST(LB_SS_ISO_IN_EP_TPL, LB_SS_ISO_MULT) < 16U &&
+	     LB_SS_EP_BURST(LB_SS_ISO_OUT_EP_TPL, LB_SS_ISO_MULT) < 16U,
+	     "SuperSpeed isochronous TPL needs a burst of more than 16 packets");
 
 #define LB_HS_INT_EP_TPL_MAX		MAX(LB_HS_INT_IN_EP_TPL, LB_HS_INT_OUT_EP_TPL)
 #define LB_HS_ISO_EP_TPL_MAX		MAX(LB_HS_ISO_IN_EP_TPL, LB_HS_ISO_OUT_EP_TPL)
+/* Without SuperSpeed the SuperSpeed TPLs keep their high speed defaults */
+#define LB_SS_EP_TPL_MAX		MAX(LB_SS_ISO_IN_EP_TPL, LB_SS_ISO_OUT_EP_TPL)
 /* Internal buffer for intermediate test data */
-static uint8_t lb_buf[MAX(MAX(LB_HS_INT_EP_TPL_MAX, LB_HS_ISO_EP_TPL_MAX), 1024)];
+static uint8_t lb_buf[MAX(MAX(MAX(LB_HS_INT_EP_TPL_MAX, LB_HS_ISO_EP_TPL_MAX), LB_SS_EP_TPL_MAX),
+			  1024)];
 
 #define LB_FUNCTION_ENABLED		0
 #define LB_FUNCTION_BULK_MANUAL		1
@@ -814,7 +830,7 @@ static struct loopback_desc lb_desc_##x = {					\
 	.if0_1_ss_out_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = 0,				\
+		.bMaxBurst = LB_SS_BULK_EP_BURST,				\
 		.bmAttributes = 0,						\
 		.wBytesPerInterval = sys_cpu_to_le16(0),	\
 	},									\
@@ -831,7 +847,7 @@ static struct loopback_desc lb_desc_##x = {					\
 	.if0_1_ss_in_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = 0,				\
+		.bMaxBurst = LB_SS_BULK_EP_BURST,				\
 		.bmAttributes = 0,						\
 		.wBytesPerInterval = sys_cpu_to_le16(0),	\
 	},									\
@@ -848,7 +864,7 @@ static struct loopback_desc lb_desc_##x = {					\
 	.if0_1_ss_int_out_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_OUT_EP_TPL),				\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_OUT_EP_TPL, 1U),				\
 		.bmAttributes = 0,						\
 		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_INT_OUT_EP_TPL),	\
 	},									\
@@ -865,7 +881,7 @@ static struct loopback_desc lb_desc_##x = {					\
 	.if0_1_ss_int_in_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_IN_EP_TPL),				\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_IN_EP_TPL, 1U),				\
 		.bmAttributes = 0,						\
 		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_INT_IN_EP_TPL),	\
 	},									\
@@ -875,16 +891,16 @@ static struct loopback_desc lb_desc_##x = {					\
 		.bDescriptorType = USB_DESC_ENDPOINT,				\
 		.bEndpointAddress = 0x83,					\
 		.bmAttributes = USB_EP_TYPE_ISO,				\
-		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_ISO_IN_EP_TPL)),	\
-		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_HS_ISO_IN_EP_INTERVAL),	\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_SS_ISO_IN_EP_TPL)),	\
+		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_SS_ISO_EP_INTERVAL(LB_SS_ISO_IN_EP_TPL)),	\
 	},									\
 										\
 	.if0_1_ss_iso_in_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = LB_SS_EP_BURST(LB_HS_ISO_IN_EP_TPL),				\
-		.bmAttributes = 0,						\
-		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_ISO_IN_EP_TPL),	\
+		.bMaxBurst = LB_SS_EP_BURST(LB_SS_ISO_IN_EP_TPL, LB_SS_ISO_MULT),	\
+		.bmAttributes = LB_SS_ISO_MULT - 1U,				\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_SS_ISO_IN_EP_TPL),	\
 	},									\
 										\
 	.if0_1_ss_iso_out_ep = {								\
@@ -892,16 +908,16 @@ static struct loopback_desc lb_desc_##x = {					\
 		.bDescriptorType = USB_DESC_ENDPOINT,				\
 		.bEndpointAddress = 0x03,					\
 		.bmAttributes = USB_EP_TYPE_ISO,				\
-		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_ISO_OUT_EP_TPL)),	\
-		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_HS_ISO_OUT_EP_INTERVAL),	\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_SS_ISO_OUT_EP_TPL)),	\
+		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_SS_ISO_EP_INTERVAL(LB_SS_ISO_OUT_EP_TPL)),	\
 	},									\
 										\
 	.if0_1_ss_iso_out_comp = {							\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
-		.bMaxBurst = LB_SS_EP_BURST(LB_HS_ISO_OUT_EP_TPL),				\
-		.bmAttributes = 0,						\
-		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_ISO_OUT_EP_TPL),	\
+		.bMaxBurst = LB_SS_EP_BURST(LB_SS_ISO_OUT_EP_TPL, LB_SS_ISO_MULT),	\
+		.bmAttributes = LB_SS_ISO_MULT - 1U,				\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_SS_ISO_OUT_EP_TPL),	\
 	},									\
 										\
 	/* Termination descriptor */						\

@@ -43,8 +43,7 @@ config USBD_LOOPBACK_HS_ISO_IN_EP_TPL
 	range 256 3072
 	default 256
 	help
-	  Isochronous IN endpoints TPL in high speed and SuperSpeed
-	  configurations.
+	  Isochronous IN endpoints TPL in the high speed configuration.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 256.
 
@@ -53,10 +52,43 @@ config USBD_LOOPBACK_HS_ISO_OUT_EP_TPL
 	range 256 3072
 	default 256
 	help
-	  Isochronous OUT endpoints TPL in high speed and SuperSpeed
-	  configurations.
+	  Isochronous OUT endpoints TPL in the high speed configuration.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 256.
+
+config USBD_LOOPBACK_SS_BULK_BURST
+	int "SuperSpeed bulk burst" if USBD_MAX_SPEED_SUPER
+	range 1 16
+	default 1
+	help
+	  Packets the SuperSpeed bulk endpoints can send or receive in a
+	  burst (bMaxBurst plus one).
+
+config USBD_LOOPBACK_SS_ISO_MULT
+	int "SuperSpeed isochronous Mult" if USBD_MAX_SPEED_SUPER && USBD_LOOPBACK_ENABLE_ISO
+	range 1 3
+	default 1
+	help
+	  Bursts per service interval of the SuperSpeed isochronous endpoints
+	  (Mult plus one).
+
+config USBD_LOOPBACK_SS_ISO_IN_EP_TPL
+	int "SuperSpeed isochronous IN TPL" if USBD_MAX_SPEED_SUPER && USBD_LOOPBACK_ENABLE_ISO
+	range 256 49152
+	default USBD_LOOPBACK_HS_ISO_IN_EP_TPL
+	help
+	  Isochronous IN endpoint TPL in the SuperSpeed configuration, sent in
+	  USBD_LOOPBACK_SS_ISO_MULT bursts of up to 16 packets of 1024 bytes.
+	  Larger values require UDC buffer pool adjustment.
+
+config USBD_LOOPBACK_SS_ISO_OUT_EP_TPL
+	int "SuperSpeed isochronous OUT TPL" if USBD_MAX_SPEED_SUPER && USBD_LOOPBACK_ENABLE_ISO
+	range 256 49152
+	default USBD_LOOPBACK_HS_ISO_OUT_EP_TPL
+	help
+	  Isochronous OUT endpoint TPL in the SuperSpeed configuration, sent in
+	  USBD_LOOPBACK_SS_ISO_MULT bursts of up to 16 packets of 1024 bytes.
+	  Larger values require UDC buffer pool adjustment.
 
 module = USBD_LOOPBACK
 module-str = usbd loopback
