@@ -103,8 +103,7 @@ static int cdc_acm_serial_init_device(void)
 		return err;
 	}
 
-	if (USBD_SUPPORTS_HIGH_SPEED &&
-	    usbd_caps_speed(&cdc_acm_serial) == USBD_SPEED_HS) {
+	if (USBD_SUPPORTS_HIGH_SPEED && usbd_caps_speed(&cdc_acm_serial) >= USBD_SPEED_HS) {
 		err = register_cdc_acm_0(&cdc_acm_serial, USBD_SPEED_HS);
 		if (err) {
 			return err;

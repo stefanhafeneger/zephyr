@@ -6,10 +6,10 @@ config UDC_INFINEON_FX3
 	default y
 	depends on DT_HAS_INFINEON_FX3_UDC_ENABLED
 	select SOC_INFINEON_FX3_DMA
-	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+	select UDC_DRIVER_HAS_SUPER_SPEED_SUPPORT
 	select EVENTS
 	help
-	  USB 2.0 device controller driver for the Infineon EZ-USB FX3.
+	  USB 3.0 device controller driver for the Infineon EZ-USB FX3.
 
 if UDC_INFINEON_FX3
 

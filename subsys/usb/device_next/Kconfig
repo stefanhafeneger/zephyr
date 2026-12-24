@@ -20,6 +20,15 @@ choice USBD_MAX_SPEED_CHOICE
 	default USBD_MAX_SPEED_HIGH if UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
 	default USBD_MAX_SPEED_FULL
 
+config USBD_MAX_SPEED_SUPER
+	bool "SuperSpeed"
+	depends on UDC_DRIVER_HAS_SUPER_SPEED_SUPPORT
+	select USBD_BOS_SUPPORT
+	help
+	  SuperSpeed needs its own configurations, with classes that have
+	  SuperSpeed descriptors, in addition to the high-speed and
+	  full-speed ones.
+
 config USBD_MAX_SPEED_HIGH
 	bool "High-Speed"
 	depends on UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
@@ -34,6 +43,7 @@ config USBD_MAX_SPEED
 	int
 	default 0 if USBD_MAX_SPEED_FULL
 	default 1 if USBD_MAX_SPEED_HIGH
+	default 2 if USBD_MAX_SPEED_SUPER
 
 config USBD_BOS_SUPPORT
 	bool "USB device BOS support"

@@ -32,37 +32,6 @@ int usbd_ep_enable(const struct device *dev,
 	return ret;
 }
 
-void usbd_ep_desc_from_hs(const struct usb_ep_descriptor *const hs,
-			  struct usb_ep_descriptor *const ss,
-			  struct usb_ss_ep_companion_descriptor *const comp)
-{
-	const uint16_t mps = sys_le16_to_cpu(hs->wMaxPacketSize);
-	const uint8_t type = hs->bmAttributes & USB_EP_TRANSFER_TYPE_MASK;
-	const uint16_t bpi = USB_MPS_TO_TPL(mps);
-	uint16_t ss_mps = USB_MPS_EP_SIZE(mps);
-	uint8_t burst = 0U;
-
-	if (type == USB_EP_TYPE_BULK) {
-		ss_mps = 1024U;
-	} else if (USB_MPS_ADDITIONAL_TRANSACTIONS(mps) != 0U) {
-		ss_mps = 1024U;
-		burst = DIV_ROUND_UP(bpi, 1024U) - 1U;
-	}
-
-	*ss = *hs;
-	ss->wMaxPacketSize = sys_cpu_to_le16(ss_mps);
-
-	if (comp != NULL) {
-		*comp = (struct usb_ss_ep_companion_descriptor){
-			.bLength = sizeof(*comp),
-			.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,
-			.bMaxBurst = burst,
-			.bmAttributes = 0U,
-			.wBytesPerInterval = sys_cpu_to_le16((type == USB_EP_TYPE_BULK) ? 0U : bpi),
-		};
-	}
-}
-
 int usbd_ep_disable(const struct device *dev,
 		    const uint8_t ep,
 		    uint32_t *const ep_bm)
@@ -92,7 +61,7 @@ static void usbd_ep_ctrl_set_zlp(struct usbd_context *const uds_ctx,
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
 	struct usb_device_descriptor *desc = uds_ctx->fs_desc;
 	size_t min_len = MIN(setup->wLength, buf->len);
-	uint8_t mps0 = 0;
+	uint16_t mps0 = 0;
 
 	switch (usbd_bus_speed(uds_ctx)) {
 	case USBD_SPEED_FS:
@@ -100,6 +69,9 @@ static void usbd_ep_ctrl_set_zlp(struct usbd_context *const uds_ctx,
 		break;
 	case USBD_SPEED_HS:
 		mps0 = USB_CONTROL_EP_MPS;
+		break;
+	case USBD_SPEED_SS:
+		mps0 = 512U;
 		break;
 	default:
 		__ASSERT(false, "Cannot determine bMaxPacketSize0 (unsupported speed)");

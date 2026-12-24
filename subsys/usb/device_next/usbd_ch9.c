@@ -437,42 +437,6 @@ static struct net_buf *sreq_get_status(struct usbd_context *const uds_ctx)
 	return buf;
 }
 
-/* Number of endpoint descriptors in a configuration */
-static size_t cfg_count_endpoints(struct usbd_config_node *const cfg_nd,
-				  const enum usbd_speed speed)
-{
-	struct usbd_class_node *c_nd;
-	size_t n = 0;
-
-	SYS_SLIST_FOR_EACH_CONTAINER(&cfg_nd->class_list, c_nd, node) {
-		struct usb_desc_header *const *dhp;
-
-		dhp = usbd_class_get_desc(c_nd->c_data, speed);
-		while (dhp != NULL && *dhp != NULL && (*dhp)->bLength != 0) {
-			if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
-				n++;
-			}
-			dhp++;
-		}
-	}
-
-	return n;
-}
-
-/*
- * At SuperSpeed, an endpoint descriptor derived from the high-speed one,
- * followed by its companion descriptor (USB 3.2 9.6.6, 9.6.7).
- */
-static void cfg_add_ss_endpoint(struct net_buf *const buf, const struct usb_ep_descriptor *const hs)
-{
-	struct usb_ss_ep_companion_descriptor comp;
-	struct usb_ep_descriptor ss;
-
-	usbd_ep_desc_from_hs(hs, &ss, &comp);
-	net_buf_add_mem(buf, &ss, MIN(net_buf_tailroom(buf), sizeof(ss)));
-	net_buf_add_mem(buf, &comp, MIN(net_buf_tailroom(buf), sizeof(comp)));
-}
-
 /*
  * This function handles configuration and USB2.0 other-speed-configuration
  * descriptor type requests.
@@ -496,8 +460,13 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 	 * controller (or stack) does not support high speed, respond with
 	 * an error.
 	 */
-	if (other_cfg && !(USBD_SUPPORTS_HIGH_SPEED &&
-	    (usbd_caps_speed(uds_ctx) == USBD_SPEED_HS))) {
+	if (other_cfg &&
+	    !(USBD_SUPPORTS_HIGH_SPEED && (usbd_caps_speed(uds_ctx) >= USBD_SPEED_HS))) {
+		return NULL;
+	}
+
+	/* There is no other speed configuration at SuperSpeed */
+	if (other_cfg && speed == USBD_SPEED_SS) {
 		return NULL;
 	}
 
@@ -522,14 +491,6 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 		memcpy(&other_desc, cfg_nd->desc, sizeof(other_desc));
 		other_desc.bDescriptorType = USB_DESC_OTHER_SPEED;
 		cfg_desc = &other_desc;
-	} else if (uds_ctx->status.superspeed) {
-		/* Room for a companion descriptor after each endpoint */
-		memcpy(&other_desc, cfg_nd->desc, sizeof(other_desc));
-		other_desc.wTotalLength =
-			sys_cpu_to_le16(sys_le16_to_cpu(other_desc.wTotalLength) +
-					cfg_count_endpoints(cfg_nd, get_desc_speed) *
-						sizeof(struct usb_ss_ep_companion_descriptor));
-		cfg_desc = &other_desc;
 	} else {
 		cfg_desc = cfg_nd->desc;
 	}
@@ -551,13 +512,6 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 		}
 
 		while (*dhp != NULL && (*dhp)->bLength != 0) {
-			if (uds_ctx->status.superspeed && !other_cfg &&
-			    (*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
-				cfg_add_ss_endpoint(buf, (void *)*dhp);
-				dhp++;
-				continue;
-			}
-
 			len = MIN(net_buf_tailroom(buf), (*dhp)->bLength);
 			net_buf_add_mem(buf, *dhp, len);
 			dhp++;
@@ -660,7 +614,6 @@ static struct net_buf *string_ascii7_to_utf16le(struct usbd_context *const uds_c
 static struct net_buf *sreq_get_desc_dev(struct usbd_context *const uds_ctx)
 {
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
-	struct usb_device_descriptor ss_desc;
 	struct usb_desc_header *head;
 	struct net_buf *buf;
 	size_t len;
@@ -672,20 +625,15 @@ static struct net_buf *sreq_get_desc_dev(struct usbd_context *const uds_ctx)
 	case USBD_SPEED_HS:
 		head = uds_ctx->hs_desc;
 		break;
+	case USBD_SPEED_SS:
+		head = uds_ctx->ss_desc;
+		break;
 	default:
 		return NULL;
 	}
 
 	if (head == NULL) {
 		return NULL;
-	}
-
-	if (uds_ctx->status.superspeed) {
-		/* USB 3.2, 9.6.1: bcdUSB 3.x, EP0 of 512 bytes given as 2^9 */
-		memcpy(&ss_desc, head, sizeof(ss_desc));
-		ss_desc.bcdUSB = sys_cpu_to_le16(USB_SRN_3_1);
-		ss_desc.bMaxPacketSize0 = 9U;
-		head = (struct usb_desc_header *)&ss_desc;
 	}
 
 	len = MIN(setup->wLength, head->bLength);
@@ -755,8 +703,12 @@ static struct net_buf *sreq_get_dev_qualifier(struct usbd_context *const uds_ctx
 	 * If the Device Qualifier descriptor is requested and the controller
 	 * does not support high speed, respond with an error.
 	 */
-	if (!USBD_SUPPORTS_HIGH_SPEED ||
-	    usbd_caps_speed(uds_ctx) != USBD_SPEED_HS) {
+	if (!USBD_SUPPORTS_HIGH_SPEED || usbd_caps_speed(uds_ctx) < USBD_SPEED_HS) {
+		return NULL;
+	}
+
+	/* USB 3.2, 9.6.2: not requested at SuperSpeed */
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
 		return NULL;
 	}
 
@@ -785,9 +737,10 @@ static struct net_buf *sreq_get_dev_qualifier(struct usbd_context *const uds_ctx
 }
 
 /*
- * At SuperSpeed the BOS has a SuperSpeed USB device capability (USB 3.2,
- * 9.6.2.2), which the stack adds after the application's capabilities.
- * The exit latencies are the largest allowed.
+ * A SuperSpeed capable device has a SuperSpeed USB device capability in
+ * its BOS at every speed (USB 3.2, 9.6.2.2), which the stack adds after
+ * the application's capabilities. The exit latencies are the largest
+ * allowed.
  */
 static const struct usb_bos_capability_superspeed_usb bos_cap_ss = {
 	.bLength = sizeof(struct usb_bos_capability_superspeed_usb),
@@ -810,7 +763,7 @@ static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 	root->wTotalLength = root->bLength;
 	root->bNumDeviceCaps = 0;
 
-	if (uds_ctx->status.superspeed) {
+	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
 		root->wTotalLength += bos_cap_ss.bLength;
 		root->bNumDeviceCaps++;
 	}
@@ -843,6 +796,9 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 	case USBD_SPEED_HS:
 		dev_dsc = uds_ctx->hs_desc;
 		break;
+	case USBD_SPEED_SS:
+		dev_dsc = uds_ctx->ss_desc;
+		break;
 	default:
 		return NULL;
 	}
@@ -851,7 +807,7 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 		return NULL;
 	}
 
-	if (sys_le16_to_cpu(dev_dsc->bcdUSB) < 0x0201U && !uds_ctx->status.superspeed) {
+	if (sys_le16_to_cpu(dev_dsc->bcdUSB) < 0x0201U) {
 		return NULL;
 	}
 
@@ -887,7 +843,7 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 		}
 	}
 
-	if (uds_ctx->status.superspeed) {
+	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
 		net_buf_add_mem(buf, &bos_cap_ss, MIN(len, bos_cap_ss.bLength));
 	}
 

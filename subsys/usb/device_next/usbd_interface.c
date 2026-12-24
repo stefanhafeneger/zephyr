@@ -22,9 +22,45 @@ enum ep_op {
 	EP_OP_DOWN, /* Disable endpoint and update endpoints bitmap */
 };
 
-static int handle_ep_op(struct usbd_context *const uds_ctx,
-			const enum ep_op op,
+/*
+ * At SuperSpeed, a periodic endpoint's burst from its companion
+ * descriptor goes to the controller in the wMaxPacketSize bits that carry
+ * the additional transactions at high speed, so that the packets per
+ * service interval stay the same. Larger bursts and Mult are not
+ * supported.
+ */
+static int ss_ep_enable(struct usbd_context *const uds_ctx,
+			const struct usb_ep_descriptor *const ed,
+			const struct usb_ss_ep_companion_descriptor *const comp,
+			uint32_t *const ep_bm)
+{
+	struct usb_ep_descriptor ss_ed = *ed;
+	uint16_t mps;
+
+	if (comp == NULL) {
+		LOG_ERR("No companion descriptor for ep 0x%02x", ed->bEndpointAddress);
+		return -EINVAL;
+	}
+
+	if ((ed->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_BULK) {
+		return usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
+	}
+
+	if (comp->bMaxBurst > 2U || (comp->bmAttributes & 0x3U) != 0U) {
+		LOG_ERR("Unsupported burst %u, attributes 0x%02x for ep 0x%02x", comp->bMaxBurst,
+			comp->bmAttributes, ed->bEndpointAddress);
+		return -ENOTSUP;
+	}
+
+	mps = sys_le16_to_cpu(ed->wMaxPacketSize) | ((uint16_t)comp->bMaxBurst << 11);
+	ss_ed.wMaxPacketSize = sys_cpu_to_le16(mps);
+
+	return usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);
+}
+
+static int handle_ep_op(struct usbd_context *const uds_ctx, const enum ep_op op,
 			struct usb_ep_descriptor *const ed,
+			const struct usb_ss_ep_companion_descriptor *const comp,
 			uint32_t *const ep_bm)
 {
 	const uint8_t ep = ed->bEndpointAddress;
@@ -35,23 +71,8 @@ static int handle_ep_op(struct usbd_context *const uds_ctx,
 		ret = 0;
 		break;
 	case EP_OP_UP:
-		if (uds_ctx->status.superspeed) {
-			struct usb_ss_ep_companion_descriptor comp;
-			struct usb_ep_descriptor ss_ed;
-			uint16_t mps;
-
-			/*
-			 * The controller gets a periodic endpoint's burst in
-			 * the bits that carry additional transactions at high
-			 * speed: packets per service interval stay the same.
-			 */
-			usbd_ep_desc_from_hs(ed, &ss_ed, &comp);
-			mps = sys_le16_to_cpu(ss_ed.wMaxPacketSize);
-			if ((ss_ed.bmAttributes & USB_EP_TRANSFER_TYPE_MASK) != USB_EP_TYPE_BULK) {
-				mps |= (uint16_t)comp.bMaxBurst << 11;
-			}
-			ss_ed.wMaxPacketSize = sys_cpu_to_le16(mps);
-			ret = usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);
+		if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+			ret = ss_ep_enable(uds_ctx, ed, comp, ep_bm);
 		} else {
 			ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
 		}
@@ -107,8 +128,16 @@ static int usbd_interface_modify(struct usbd_context *const uds_ctx,
 		}
 
 		if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT && found_iface) {
+			const struct usb_ss_ep_companion_descriptor *comp = NULL;
+
 			ed = (struct usb_ep_descriptor *)(*dhp);
-			ret = handle_ep_op(uds_ctx, op, ed, &c_nd->ep_active);
+			/* USB 3.2, 9.6.7: the companion follows its endpoint */
+			if (dhp[1] != NULL &&
+			    dhp[1]->bDescriptorType == USB_DESC_SS_ENDPOINT_COMPANION) {
+				comp = (const void *)dhp[1];
+			}
+
+			ret = handle_ep_op(uds_ctx, op, ed, comp, &c_nd->ep_active);
 			if (ret) {
 				return ret;
 			}
