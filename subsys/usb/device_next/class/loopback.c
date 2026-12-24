@@ -71,6 +71,9 @@ LOG_MODULE_REGISTER(usb_loopback, CONFIG_USBD_LOOPBACK_LOG_LEVEL);
 #define LB_SS_ISO_OUT_EP_TPL		CONFIG_USBD_LOOPBACK_SS_ISO_OUT_EP_TPL
 #define LB_SS_ISO_EP_INTERVAL(tpl)	((tpl) > 1024U ? 125 : 500)
 
+BUILD_ASSERT(LB_SS_ISO_MULT == 1U || (LB_SS_EP_BURST(LB_SS_ISO_IN_EP_TPL, LB_SS_ISO_MULT) > 0U &&
+				      LB_SS_EP_BURST(LB_SS_ISO_OUT_EP_TPL, LB_SS_ISO_MULT) > 0U),
+	     "SuperSpeed isochronous Mult needs a burst of more than one packet");
 BUILD_ASSERT(LB_SS_EP_BURST(LB_SS_ISO_IN_EP_TPL, LB_SS_ISO_MULT) < 16U &&
 	     LB_SS_EP_BURST(LB_SS_ISO_OUT_EP_TPL, LB_SS_ISO_MULT) < 16U,
 	     "SuperSpeed isochronous TPL needs a burst of more than 16 packets");
