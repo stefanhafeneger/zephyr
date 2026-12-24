@@ -26,6 +26,7 @@ LOG_MODULE_REGISTER(usb_loopback, CONFIG_USBD_LOOPBACK_LOG_LEVEL);
 
 #define LB_VENDOR_REQ_OUT		0x5b
 #define LB_VENDOR_REQ_IN		0x5c
+#define LB_VENDOR_REQ_STREAMS		0x5d
 
 #define LB_FS_INT_EP_MPS		USB_TPL_TO_MPS(64)
 
@@ -66,6 +67,20 @@ LOG_MODULE_REGISTER(usb_loopback, CONFIG_USBD_LOOPBACK_LOG_LEVEL);
 
 #define LB_SS_BULK_EP_BURST		(CONFIG_USBD_LOOPBACK_SS_BULK_BURST - 1U)
 
+/*
+ * SuperSpeed bulk streams: the host's data on stream n of the OUT endpoint
+ * goes back on stream n of the IN endpoint (stream IDs 1 to 2^MaxStreams).
+ *
+ * Which streams are in use is agreed by the device class (USB 3.2 4.4.6.4),
+ * and a device may only start the streams the host has made active
+ * (8.12.1.4.3.4); a host may set up fewer than the device declares. Here the
+ * host says so with the vendor request LB_VENDOR_REQ_STREAMS (no data stage,
+ * wValue the highest stream ID it uses), and only streams 1 to wValue get an
+ * OUT transfer queued.
+ */
+#define LB_SS_BULK_STREAMS		CONFIG_USBD_LOOPBACK_SS_BULK_STREAMS
+#define LB_SS_STREAM_SIZE		(1024U * CONFIG_USBD_LOOPBACK_SS_BULK_BURST)
+
 #define LB_SS_ISO_MULT			CONFIG_USBD_LOOPBACK_SS_ISO_MULT
 #define LB_SS_ISO_IN_EP_TPL		CONFIG_USBD_LOOPBACK_SS_ISO_IN_EP_TPL
 #define LB_SS_ISO_OUT_EP_TPL		CONFIG_USBD_LOOPBACK_SS_ISO_OUT_EP_TPL
@@ -99,7 +114,7 @@ static uint8_t lb_buf[MAX(MAX(MAX(LB_HS_INT_EP_TPL_MAX, LB_HS_ISO_EP_TPL_MAX), L
 
 /* Make supported vendor request visible for the device stack */
 static const struct usbd_cctx_vendor_req lb_vregs =
-	USBD_VENDOR_REQ(LB_VENDOR_REQ_OUT, LB_VENDOR_REQ_IN);
+	USBD_VENDOR_REQ(LB_VENDOR_REQ_OUT, LB_VENDOR_REQ_IN, LB_VENDOR_REQ_STREAMS);
 
 struct loopback_desc {
 	struct usb_if_descriptor if0;
@@ -137,6 +152,8 @@ struct lb_data {
 	const struct usb_desc_header *const *const hs_desc;
 	const struct usb_desc_header *const *const ss_desc;
 	atomic_t state;
+	/* Highest active stream ID, 0 until the host has sent it */
+	uint16_t streams;
 };
 
 static uint8_t lb_get_bulk_out(struct usbd_class_data *const c_data)
@@ -325,6 +342,88 @@ static uint16_t lb_get_iso_out_tpl(struct usbd_class_data *const c_data)
 	return USB_MPS_TO_TPL(mps);
 }
 
+/* The bulk endpoints have streams (only in the SuperSpeed configuration) */
+static bool lb_streams(struct usbd_class_data *const c_data)
+{
+	return USBD_SUPPORTS_SUPER_SPEED && LB_SS_BULK_STREAMS != 0 &&
+	       usbd_bus_speed(usbd_class_get_ctx(c_data)) == USBD_SPEED_SS;
+}
+
+/* Queue a stream transfer: OUT empty, IN with the data */
+static int lb_enqueue_stream(struct usbd_class_data *const c_data, const uint8_t ep,
+			     const uint16_t stream, const uint8_t *const data, const size_t len)
+{
+	struct net_buf *buf;
+	int err;
+
+	buf = usbd_ep_buf_alloc(c_data, ep, USB_EP_DIR_IS_IN(ep) ? len : LB_SS_STREAM_SIZE);
+	if (buf == NULL) {
+		LOG_ERR("Failed to allocate buffer for ep 0x%02x stream %u", ep, stream);
+		return -ENOMEM;
+	}
+
+	udc_get_buf_info(buf)->stream_id = stream;
+	if (USB_EP_DIR_IS_IN(ep)) {
+		net_buf_add_mem(buf, data, len);
+	}
+
+	err = usbd_ep_enqueue(c_data, buf);
+	if (err) {
+		LOG_ERR("Failed to enqueue buffer for ep 0x%02x stream %u (%d)", ep, stream, err);
+		net_buf_unref(buf);
+	}
+
+	return err;
+}
+
+/* Send a stream's OUT data back on the same stream, and wait for more */
+static void lb_stream_done(struct usbd_class_data *const c_data, struct net_buf *const buf,
+			   const int err)
+{
+	struct lb_data *data = usbd_class_get_private(c_data);
+	struct udc_buf_info *bi = udc_get_buf_info(buf);
+	const uint16_t stream = bi->stream_id;
+	const uint8_t ep = bi->ep;
+
+	if (err == 0 && ep == lb_get_bulk_out(c_data)) {
+		(void)lb_enqueue_stream(c_data, lb_get_bulk_in(c_data), stream, buf->data,
+					buf->len);
+	}
+
+	if (err != 0 && err != -ECONNABORTED) {
+		LOG_ERR("Transfer ep 0x%02x stream %u, len %u failed (%d)", ep, stream, buf->len,
+			err);
+	}
+
+	net_buf_unref(buf);
+	if (err != -ECONNABORTED && ep == lb_get_bulk_out(c_data) &&
+	    atomic_test_bit(&data->state, LB_FUNCTION_ENABLED)) {
+		(void)lb_enqueue_stream(c_data, ep, stream, NULL, 0);
+	}
+}
+
+/* Queue OUT transfers on the streams the host uses, 1 to last */
+static int lb_streams_start(struct usbd_class_data *const c_data, const uint16_t last)
+{
+	struct lb_data *data = usbd_class_get_private(c_data);
+	int err;
+
+	if (!lb_streams(c_data) || !atomic_test_bit(&data->state, LB_FUNCTION_ENABLED) ||
+	    last == 0U || last > BIT(LB_SS_BULK_STREAMS) || data->streams != 0U) {
+		return -EINVAL;
+	}
+
+	data->streams = last;
+	for (uint16_t s = 1U; s <= last; s++) {
+		err = lb_enqueue_stream(c_data, lb_get_bulk_out(c_data), s, NULL, 0);
+		if (err != 0) {
+			return err;
+		}
+	}
+
+	return 0;
+}
+
 static int lb_enqueue(struct usbd_class_data *const c_data, const uint8_t ep,
 		      const size_t size)
 {
@@ -463,6 +562,11 @@ static int lb_request_handler(struct usbd_class_data *const c_data,
 	const uint8_t ep = bi->ep;
 	int ret = 0;
 
+	if (lb_streams(c_data) && (ep == lb_get_bulk_out(c_data) || ep == lb_get_bulk_in(c_data))) {
+		lb_stream_done(c_data, buf, err);
+		return 0;
+	}
+
 	if (bi->ep == lb_get_bulk_out(c_data)) {
 		atomic_clear_bit(&data->state, LB_FUNCTION_OUT_ENGAGED);
 		if (err == 0) {
@@ -555,10 +659,16 @@ static void lb_update(struct usbd_class_data *c_data,
 	LOG_DBG("Instance %p, interface %u alternate %u changed",
 		c_data, iface, alternate);
 
+	if (my_iface == iface) {
+		data->streams = 0U;
+	}
+
 	if (my_iface == iface && alternate == 1) {
 		atomic_set_bit(&data->state, LB_FUNCTION_ENABLED);
 
-		if (!atomic_test_bit(&data->state, LB_FUNCTION_BULK_MANUAL)) {
+		/* With streams, OUT transfers wait for LB_VENDOR_REQ_STREAMS */
+		if (!lb_streams(c_data) &&
+		    !atomic_test_bit(&data->state, LB_FUNCTION_BULK_MANUAL)) {
 			lb_submit_bulk_out(c_data);
 			lb_submit_bulk_in(c_data);
 		}
@@ -608,6 +718,10 @@ static int lb_control_to_dev(struct usbd_class_data *c_data,
 		return -ENOTSUP;
 	}
 
+	if (setup->bRequest == LB_VENDOR_REQ_STREAMS && setup->wLength == 0) {
+		return lb_streams_start(c_data, setup->wValue);
+	}
+
 	if (setup->wLength == 0) {
 		return -ENOTSUP;
 	}
@@ -654,6 +768,7 @@ static void lb_disable(struct usbd_class_data *const c_data)
 	struct lb_data *data = usbd_class_get_private(c_data);
 
 	atomic_clear_bit(&data->state, LB_FUNCTION_ENABLED);
+	data->streams = 0U;
 	LOG_INF("Disable %s", c_data->name);
 }
 
@@ -834,7 +949,7 @@ static struct loopback_desc lb_desc_##x = {					\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
 		.bMaxBurst = LB_SS_BULK_EP_BURST,				\
-		.bmAttributes = 0,						\
+		.bmAttributes = LB_SS_BULK_STREAMS,				\
 		.wBytesPerInterval = sys_cpu_to_le16(0),	\
 	},									\
 										\
@@ -851,7 +966,7 @@ static struct loopback_desc lb_desc_##x = {					\
 		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
 		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
 		.bMaxBurst = LB_SS_BULK_EP_BURST,				\
-		.bmAttributes = 0,						\
+		.bmAttributes = LB_SS_BULK_STREAMS,				\
 		.wBytesPerInterval = sys_cpu_to_le16(0),	\
 	},									\
 										\
