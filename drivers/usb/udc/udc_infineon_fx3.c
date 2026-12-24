@@ -228,6 +228,13 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define SSEP_VALID              BIT(0)
 #define SSEP_STALL              BIT(2)
 #define SSEP_CS2_EP0            0x43U /* type control (SDK's value) */
+#define SSEP_CS2_TYPE           GENMASK(1, 0) /* 0 iso, 1 interrupt, 2 bulk */
+#define SSEP_CS2_MAXBURST       GENMASK(11, 8)
+#define PROT_SEQ_NUM            0x3440U
+#define SEQ_ENDPOINT            GENMASK(3, 0)
+#define SEQ_DIR_IN              BIT(4)
+#define SEQ_WRITE               BIT(30)
+#define SEQ_VALID               BIT(31)
 
 /* DMA sockets: offsets from either reg range */
 #define SCK_BASE        0x8000U
@@ -1252,12 +1259,58 @@ static void udc_fx3_toggle_reset(const struct device *dev, uint8_t ep)
 	}
 }
 
+static inline uint32_t prot_ep_cs1(uint8_t ep)
+{
+	return USB_EP_DIR_IS_IN(ep) ? PROT_EPI_CS1(USB_EP_GET_IDX(ep))
+				    : PROT_EPO_CS1(USB_EP_GET_IDX(ep));
+}
+
+/*
+ * Reset a SuperSpeed endpoint's sequence number to 0 (TRM 10.16.8
+ * PROT_SEQ_NUM), after enabling it and on clearing a halt.
+ */
+static void udc_fx3_ss_seq_reset(const struct device *dev, uint8_t ep)
+{
+	uib_wr(dev, PROT_SEQ_NUM,
+	       FIELD_PREP(SEQ_ENDPOINT, USB_EP_GET_IDX(ep)) |
+		       (USB_EP_DIR_IS_IN(ep) ? SEQ_DIR_IN : 0U) | SEQ_WRITE);
+	for (int t = 0; (uib_rd(dev, PROT_SEQ_NUM) & SEQ_VALID) == 0U; t++) {
+		if (t == 100) {
+			LOG_WRN("ep 0x%02x sequence number reset timed out", ep);
+			return;
+		}
+		k_busy_wait(1);
+	}
+}
+
+/*
+ * The protocol layer's half of a SuperSpeed endpoint (TRM 10.16.11-12):
+ * valid, its type and one packet per burst. The stack gives no burst
+ * size, and the companion descriptors it sends say one packet.
+ */
+static void udc_fx3_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg,
+				 uint32_t ss_type)
+{
+	uint8_t idx = USB_EP_GET_IDX(cfg->addr);
+	uint32_t cs2 = FIELD_PREP(SSEP_CS2_TYPE, ss_type) | FIELD_PREP(SSEP_CS2_MAXBURST, 1U);
+
+	if (USB_EP_DIR_IS_IN(cfg->addr)) {
+		uib_wr(dev, PROT_EPI_CS2(idx), cs2);
+	} else {
+		uib_wr(dev, PROT_EPO_CS2(idx), cs2);
+	}
+	uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID);
+	udc_fx3_ss_seq_reset(dev, cfg->addr);
+}
+
 static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 {
+	struct udc_fx3_data *priv = udc_get_private(dev);
 	uint8_t idx = USB_EP_GET_IDX(cfg->addr);
 	uint16_t mps = udc_mps_ep_size(cfg);
 	uint32_t extra = USB_MPS_ADDITIONAL_TRANSACTIONS(cfg->mps);
 	uint32_t isoinpks = 0U;
+	uint32_t ss_type;
 	uint32_t type;
 
 	if (idx == 0U) {
@@ -1266,7 +1319,12 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 
 	switch (cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) {
 	case USB_EP_TYPE_ISO:
+		if (priv->speed_ss) {
+			/* Not done yet at SuperSpeed */
+			return -ENOTSUP;
+		}
 		type = 1U;
+		ss_type = 0U;
 		isoinpks = 1U + extra;
 		if ((extra != 0U) && (idx != 3U) && (idx != 7U)) {
 			return -ENOTSUP;
@@ -1274,9 +1332,11 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 		break;
 	case USB_EP_TYPE_BULK:
 		type = 2U;
+		ss_type = 2U;
 		break;
 	case USB_EP_TYPE_INTERRUPT:
 		type = 3U;
+		ss_type = 1U;
 		if (extra != 0U) {
 			return -ENOTSUP;
 		}
@@ -1295,7 +1355,11 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 	uib_wr(dev, ep_cs(cfg->addr),
 	       FIELD_PREP(EP_TYPE, type) | FIELD_PREP(EP_ISOINPKS, isoinpks) |
 		       FIELD_PREP(EP_PAYLOAD, mps & EP_PAYLOAD) | EP_VALID);
-	udc_fx3_toggle_reset(dev, cfg->addr);
+	if (priv->speed_ss) {
+		udc_fx3_ss_ep_enable(dev, cfg, ss_type);
+	} else {
+		udc_fx3_toggle_reset(dev, cfg->addr);
+	}
 	udc_fx3_ring_start(dev, cfg->addr);
 
 	LOG_DBG("Enable ep 0x%02x type %u mps %u", cfg->addr, type, mps);
@@ -1306,6 +1370,8 @@ static int udc_fx3_ep_disable(const struct device *dev, struct udc_ep_config *co
 {
 	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
 		uib_wr(dev, ep_cs(cfg->addr), uib_rd(dev, ep_cs(cfg->addr)) & ~EP_VALID);
+		/* Writing 0 leaves the status bits, which clear on writing 1. */
+		uib_wr(dev, prot_ep_cs1(cfg->addr), 0U);
 		udc_fx3_ring_cancel(dev, cfg->addr, -ECONNABORTED);
 	}
 
@@ -1318,7 +1384,11 @@ static int udc_fx3_ep_set_halt(const struct device *dev, struct udc_ep_config *c
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
 	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
-		uib_set(dev, ep_cs(cfg->addr), EP_STALL);
+		if (priv->speed_ss) {
+			uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID | SSEP_STALL);
+		} else {
+			uib_set(dev, ep_cs(cfg->addr), EP_STALL);
+		}
 		cfg->stat.halted = true;
 		LOG_DBG("Halt ep 0x%02x", cfg->addr);
 		return 0;
@@ -1347,7 +1417,10 @@ static int udc_fx3_ep_clear_halt(const struct device *dev, struct udc_ep_config 
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
-	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
+	if ((USB_EP_GET_IDX(cfg->addr) != 0U) && priv->speed_ss) {
+		uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID);
+		udc_fx3_ss_seq_reset(dev, cfg->addr);
+	} else if (USB_EP_GET_IDX(cfg->addr) != 0U) {
 		uib_clr(dev, ep_cs(cfg->addr), EP_STALL);
 		udc_fx3_toggle_reset(dev, cfg->addr);
 	}
