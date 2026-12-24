@@ -190,6 +190,10 @@ static ALWAYS_INLINE void usbd_event_handler(struct usbd_context *const uds_ctx,
 		usbd_class_bcast_event(uds_ctx, event);
 		usbd_msg_pub_simple(uds_ctx, USBD_MSG_RESUME, 0);
 		break;
+	case UDC_EVT_SS_LINK_STATE:
+		LOG_DBG("SuperSpeed link state U%u", event->value);
+		usbd_msg_pub_simple(uds_ctx, USBD_MSG_SS_LINK_STATE, event->value);
+		break;
 	case UDC_EVT_SOF:
 		usbd_class_bcast_event(uds_ctx, event);
 		break;

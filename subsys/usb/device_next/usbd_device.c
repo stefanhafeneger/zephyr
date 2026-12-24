@@ -233,6 +233,46 @@ wakeup_request_error:
 	return ret;
 }
 
+BUILD_ASSERT((int)USBD_SS_LINK_U0 == (int)UDC_SS_LINK_U0 &&
+	     (int)USBD_SS_LINK_U1 == (int)UDC_SS_LINK_U1 &&
+	     (int)USBD_SS_LINK_U2 == (int)UDC_SS_LINK_U2);
+BUILD_ASSERT((int)USBD_SS_LINK_POLICY_AUTO == (int)UDC_SS_LINK_POLICY_AUTO &&
+	     (int)USBD_SS_LINK_POLICY_ACCEPT == (int)UDC_SS_LINK_POLICY_ACCEPT &&
+	     (int)USBD_SS_LINK_POLICY_REJECT == (int)UDC_SS_LINK_POLICY_REJECT);
+
+int usbd_ss_link_policy(struct usbd_context *const uds_ctx, const enum usbd_ss_link_policy u1,
+			const enum usbd_ss_link_policy u2)
+{
+	int ret;
+
+	usbd_device_lock(uds_ctx);
+	ret = udc_ss_link_policy(uds_ctx->dev, (enum udc_ss_link_policy)u1,
+				 (enum udc_ss_link_policy)u2);
+	usbd_device_unlock(uds_ctx);
+
+	return ret;
+}
+
+int usbd_ss_link_request(struct usbd_context *const uds_ctx, const enum usbd_ss_link_state state)
+{
+	int ret;
+
+	usbd_device_lock(uds_ctx);
+
+	if (uds_ctx->status.speed != USBD_SPEED_SS || !usbd_state_is_configured(uds_ctx)) {
+		ret = -EPERM;
+	} else if ((state == USBD_SS_LINK_U1 && !uds_ctx->status.u1_enable) ||
+		   (state == USBD_SS_LINK_U2 && !uds_ctx->status.u2_enable)) {
+		ret = -EACCES;
+	} else {
+		ret = udc_ss_link_request(uds_ctx->dev, (enum udc_ss_link_state)state);
+	}
+
+	usbd_device_unlock(uds_ctx);
+
+	return ret;
+}
+
 void usbd_self_powered(struct usbd_context *uds_ctx, const bool status)
 {
 	usbd_device_lock(uds_ctx);

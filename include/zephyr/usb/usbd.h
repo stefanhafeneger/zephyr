@@ -255,6 +255,32 @@ enum usbd_speed {
 };
 
 /**
+ * @brief SuperSpeed link power states (USB 3.2, 7.2.4.2)
+ *
+ * U3 is suspend; only the host can request it.
+ */
+enum usbd_ss_link_state {
+	/** U0, the link is active */
+	USBD_SS_LINK_U0,
+	/** U1 */
+	USBD_SS_LINK_U1,
+	/** U2 */
+	USBD_SS_LINK_U2,
+};
+
+/**
+ * @brief How the device answers the host's requests to enter U1 or U2
+ */
+enum usbd_ss_link_policy {
+	/** The controller decides, for example from pending transfers */
+	USBD_SS_LINK_POLICY_AUTO,
+	/** Always accept */
+	USBD_SS_LINK_POLICY_ACCEPT,
+	/** Always reject, unless the host has sent Force_LinkPM_Accept */
+	USBD_SS_LINK_POLICY_REJECT,
+};
+
+/**
  * USB device support status
  */
 struct usbd_status {
@@ -1165,6 +1191,42 @@ bool usbd_is_suspended(struct usbd_context *uds_ctx);
  * @return 0 on success, other values on fail.
  */
 int usbd_wakeup_request(struct usbd_context *uds_ctx);
+
+/**
+ * @brief Set how the device answers the host's requests to enter U1 and U2
+ *
+ * Applies at SuperSpeed and is kept across bus resets. The default is
+ * USBD_SS_LINK_POLICY_AUTO for both.
+ *
+ * @param[in] uds_ctx Pointer to USB device support context
+ * @param[in] u1      Policy for U1
+ * @param[in] u2      Policy for U2
+ *
+ * @return 0 on success, other values on fail.
+ * @retval -ENOTSUP the controller does not support SuperSpeed link policies
+ */
+int usbd_ss_link_policy(struct usbd_context *uds_ctx, const enum usbd_ss_link_policy u1,
+			const enum usbd_ss_link_policy u2);
+
+/**
+ * @brief Request a SuperSpeed link power state
+ *
+ * Asks the link to enter U1 or U2, or to go back to U0. U1 and U2 can only
+ * be requested in the Configured state at SuperSpeed, and only after the
+ * host has enabled the device to initiate them (U1_ENABLE, U2_ENABLE;
+ * USB 3.2, 9.4.9). The host may refuse; link state changes are published
+ * as USBD_MSG_SS_LINK_STATE messages.
+ *
+ * @param[in] uds_ctx Pointer to USB device support context
+ * @param[in] state   Requested state
+ *
+ * @return 0 on success, other values on fail.
+ * @retval -EPERM not configured at SuperSpeed
+ * @retval -EACCES the host has not enabled the device to initiate the state
+ * @retval -EBUSY the link is not in a state the request can start from
+ * @retval -ENOTSUP the controller does not support the request
+ */
+int usbd_ss_link_request(struct usbd_context *uds_ctx, const enum usbd_ss_link_state state);
 
 /**
  * @brief Set the self-powered status of the USB device
