@@ -281,6 +281,35 @@ static bool ep_check_config(const struct device *dev,
 	return true;
 }
 
+/*
+ * SuperSpeed burst and isochronous Mult, from the companion descriptor
+ * (USB 3.0, 9.6.7). Bits 12:11 of wMaxPacketSize are not used, Mult is for
+ * isochronous endpoints only, and a burst of more than one packet needs
+ * 1024-byte packets.
+ */
+static bool ep_check_ss(const struct udc_ep_config *const cfg, const uint8_t attributes,
+			const uint16_t mps, const uint8_t burst, const uint8_t mult)
+{
+	if (USB_MPS_ADDITIONAL_TRANSACTIONS(mps) != 0U || burst > 15U || mult > 2U) {
+		return false;
+	}
+
+	if (burst + 1U > cfg->caps.ss_max_burst) {
+		return false;
+	}
+
+	if (burst != 0U && mps != 0U && USB_MPS_EP_SIZE(mps) != 1024U) {
+		return false;
+	}
+
+	if (mult != 0U &&
+	    (ep_attrib_get_transfer(attributes) != USB_EP_TYPE_ISO || !cfg->caps.high_bandwidth)) {
+		return false;
+	}
+
+	return true;
+}
+
 static void ep_update_mps(const struct device *dev,
 			  const struct udc_ep_config *const cfg,
 			  const uint8_t attributes,
@@ -338,11 +367,26 @@ int udc_ep_try_config(const struct device *dev,
 	return (ret == false) ? -ENOTSUP : 0;
 }
 
-int udc_ep_enable_internal(const struct device *dev,
-			   const uint8_t ep,
-			   const uint8_t attributes,
-			   const uint16_t mps,
-			   const uint8_t interval)
+int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
+			 const uint8_t mult)
+{
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
+
+	if (cfg == NULL) {
+		return -ENODEV;
+	}
+
+	if (!ep_check_ss(cfg, attributes, *mps, burst, mult)) {
+		return -ENOTSUP;
+	}
+
+	return udc_ep_try_config(dev, ep, attributes, mps, interval);
+}
+
+static int ep_enable(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const bool ss, const uint8_t burst,
+		     const uint8_t mult)
 {
 	const struct udc_api *api = dev->api;
 	struct udc_ep_config *cfg;
@@ -358,7 +402,8 @@ int udc_ep_enable_internal(const struct device *dev,
 		return -EALREADY;
 	}
 
-	if (!ep_check_config(dev, cfg, ep, attributes, mps, interval)) {
+	if (!ep_check_config(dev, cfg, ep, attributes, mps, interval) ||
+	    (ss && !ep_check_ss(cfg, attributes, mps, burst, mult))) {
 		LOG_ERR("Endpoint 0x%02x validation failed", cfg->addr);
 		return -ENODEV;
 	}
@@ -366,11 +411,41 @@ int udc_ep_enable_internal(const struct device *dev,
 	cfg->attributes = attributes;
 	cfg->mps = mps;
 	cfg->interval = interval;
+	cfg->ss_burst = burst;
+	cfg->ss_mult = mult;
 
 	cfg->stat.halted = 0;
 	cfg->stat.data1 = false;
 	ret = api->ep_enable(dev, cfg);
 	cfg->stat.enabled = ret ? false : true;
+
+	return ret;
+}
+
+int udc_ep_enable_internal(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			   const uint16_t mps, const uint8_t interval)
+{
+	return ep_enable(dev, ep, attributes, mps, interval, false, 0U, 0U);
+}
+
+int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
+		     const uint8_t mult)
+{
+	const struct udc_api *api = dev->api;
+	int ret;
+
+	if (ep == USB_CONTROL_EP_OUT || ep == USB_CONTROL_EP_IN) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else {
+		ret = ep_enable(dev, ep, attributes, mps, interval, true, burst, mult);
+	}
+	api->unlock(dev);
 
 	return ret;
 }

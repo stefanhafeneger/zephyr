@@ -82,12 +82,17 @@ struct udc_ep_caps {
 	uint32_t bulk : 1;
 	/** ISO transfer capable endpoint */
 	uint32_t iso : 1;
-	/** High-Bandwidth (interrupt or iso) capable endpoint */
+	/**
+	 * High-Bandwidth (interrupt or iso) capable endpoint; at SuperSpeed,
+	 * isochronous Mult capable endpoint
+	 */
 	uint32_t high_bandwidth : 1;
 	/** IN transfer capable endpoint */
 	uint32_t in : 1;
 	/** OUT transfer capable endpoint */
 	uint32_t out : 1;
+	/** Largest SuperSpeed burst in packets (1 to 16), 0 if no SuperSpeed */
+	uint32_t ss_max_burst: 5;
 };
 
 /**
@@ -126,6 +131,10 @@ struct udc_ep_config {
 	uint16_t mps;
 	/** Polling interval */
 	uint8_t interval;
+	/** SuperSpeed burst, packets minus one (companion bMaxBurst) */
+	uint8_t ss_burst;
+	/** SuperSpeed isochronous bursts per interval minus one (Mult) */
+	uint8_t ss_mult;
 };
 
 
@@ -553,6 +562,28 @@ int udc_ep_try_config(const struct device *dev,
 		      const uint8_t interval);
 
 /**
+ * @brief Try an endpoint configuration at SuperSpeed.
+ *
+ * Like udc_ep_try_config(), with the burst and isochronous Mult of the
+ * endpoint's SuperSpeed companion descriptor.
+ *
+ * @param[in] dev        Pointer to device struct of the driver instance
+ * @param[in] ep         Endpoint address (same as bEndpointAddress)
+ * @param[in] attributes Endpoint attributes (same as bmAttributes)
+ * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
+ * @param[in] interval   Polling interval (same as bInterval)
+ * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
+ * @param[in] mult       Isochronous bursts per interval minus one (Mult)
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -ENOTSUP endpoint configuration not supported
+ * @retval -ENODEV no endpoints available
+ */
+int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
+			 const uint8_t mult);
+
+/**
  * @brief Configure and enable endpoint.
  *
  * Configure and make an endpoint ready for use.
@@ -575,6 +606,31 @@ int udc_ep_enable(const struct device *dev,
 		  const uint8_t attributes,
 		  const uint16_t mps,
 		  const uint8_t interval);
+
+/**
+ * @brief Configure and enable endpoint at SuperSpeed.
+ *
+ * Like udc_ep_enable(), with the burst and isochronous Mult of the
+ * endpoint's SuperSpeed companion descriptor. At SuperSpeed, bits 12:11
+ * of @p mps must be zero.
+ *
+ * @param[in] dev        Pointer to device struct of the driver instance
+ * @param[in] ep         Endpoint address (same as bEndpointAddress)
+ * @param[in] attributes Endpoint attributes (same as bmAttributes)
+ * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
+ * @param[in] interval   Polling interval (same as bInterval)
+ * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
+ * @param[in] mult       Isochronous bursts per interval minus one (Mult)
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EINVAL on wrong parameter (control IN/OUT endpoint)
+ * @retval -ENODEV endpoint configuration not found or not supported
+ * @retval -EPERM controller is not enabled
+ * @retval -EALREADY endpoint is already enabled
+ */
+int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
+		     const uint8_t mult);
 
 /**
  * @brief Disable endpoint.
