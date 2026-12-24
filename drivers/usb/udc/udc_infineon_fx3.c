@@ -94,7 +94,16 @@
  * endpoints in U1/U2, reject Ux for a while after an exit, PHY RX_VALID
  * in U2) is not done: the Mac used as test host never requests U1 or U2.
  *
- * Remote wakeup at USB 2.0 drives resume signalling for 12 ms.
+ * Remote wakeup at USB 2.0 drives resume signalling for 12 ms. At
+ * SuperSpeed, host_wakeup leaves U3 with LNK_DEVICE_POWER_CONTROL.EXIT_LP
+ * (U3 wakeup LFPS, then Recovery to U0), and function_wake sends a Device
+ * Notification TP of type Function Wake, through TP registers the TRM does
+ * not document (from the SDK library's CyFx3Usb3SendTP). Tested with a
+ * Raspberry Pi 5 (Linux 6.18) as host. With a Mac's root port the link
+ * stays in U3: the controller never detects the host's LFPS answer
+ * (LNK_LFPS_OBSERVE stays 0) and the port drops to SS.Inactive. The SDK's
+ * own firmware (CyU3PUsbSetLinkPowerState(CyU3PUsbLPM_U0)) fails the same
+ * way there.
  *
  * SuperSpeed bulk streams (CONFIG_UDC_INFINEON_FX3_MAX_STREAMS): each
  * stream of an endpoint gets a DMA socket of its own, mapped to the
@@ -110,13 +119,6 @@
  * it as an error (xHCI 4.12.2.1).
  *
  * USB 2.0 test modes are set in DEV_CS on SET_FEATURE(TEST_MODE).
- *
- * Not supported at SuperSpeed: function suspend and remote wakeup. With
- * the link in U3, setting LNK_DEVICE_POWER_CONTROL.EXIT_LP sends the U3
- * wakeup LFPS (a Mac's root port leaves U3), but the controller never
- * detects the host's LFPS answer (LNK_LFPS_OBSERVE stays 0), stays in U3,
- * and the host's port drops to SS.Inactive. The SDK's own firmware
- * (CyU3PUsbSetLinkPowerState(CyU3PUsbLPM_U0)) fails the same way.
  */
 
 #include "udc_common.h"
@@ -257,6 +259,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LTSSM_U1                 0x11U
 #define LTSSM_U2                 0x12U
 #define LTSSM_U3                 0x13U
+#define U3_EXIT_TIMEOUT_US       20000U
 #define LNK_COMPLIANCE_PATTERN_8 0x3158U
 #define CP8_LFPS                 BIT(11)
 /* Not in the TRM: the USB 3.0 PHY's register port (see the top) */
@@ -289,6 +292,21 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define PROT_SETUPDAT1          0x343CU
 #define PROT_LMP_RECEIVED       0x345CU /* fields from the SDK header */
 #define LMP_FORCE_LINKPM_ACCEPT BIT(8)
+/*
+ * Transaction packet sending, from the SDK library's CyFx3Usb3SendTP: the
+ * three TP words at 0x3450 to 0x3458 (not in the TRM or the SDK headers),
+ * sent by bit 31 of PROT_LMP_OVERRIDE (SDK header; not in the TRM).
+ */
+#define PROT_TP_DW(n)           (0x3450U + 4U * (n))
+#define PROT_LMP_OVERRIDE       0x3460U
+#define LMP_OVERRIDE_TP_SEND    BIT(31)
+#define TP_TYPE                 0x04U /* DW0 Type: transaction packet */
+#define TP_DEV_ADDR             GENMASK(31, 25)
+#define TP_SUBTYPE_DEV_NOTIF    0x06U /* DW1 SubType */
+#define TP_NOTIF_TYPE           GENMASK(7, 4)
+#define TP_NOTIF_FUNCTION_WAKE  0x01U
+#define TP_NOTIF_IFACE          GENMASK(15, 8)
+#define TP_SEND_TIMEOUT_US      100U
 #define PROT_LMP_PORT_CFG_TX    0x3470U /* SDK header; not in the TRM */
 #define LMP_SEND                BIT(31)
 #define PROT_EPI_MAPPED_STREAM(n) (0x35C0U + 4U * (n)) /* per socket */
@@ -1936,18 +1954,72 @@ static int udc_fx3_test_mode(const struct device *dev, const uint8_t mode, const
 	return 0;
 }
 
+static uint8_t udc_fx3_ltssm(const struct device *dev)
+{
+	return FIELD_GET(LTSSM_STATE, uib_rd(dev, LNK_LTSSM_STATE));
+}
+
 static int udc_fx3_host_wakeup(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
-	if (priv->speed_ss || !udc_is_suspended(dev)) {
+	if (!udc_is_suspended(dev)) {
 		return -ENOTSUP;
+	}
+
+	if (priv->speed_ss) {
+		/*
+		 * Leave U3 (the SDK's CyU3PUsbSetLinkPowerState). The exit
+		 * through Recovery took 640 to 824 us with a Linux host;
+		 * give it 20 ms.
+		 */
+		if (udc_fx3_ltssm(dev) != LTSSM_U3) {
+			return -ENOTSUP;
+		}
+		uib_set(dev, LNK_DEVICE_POWER_CONTROL, PWR_EXIT_LP);
+		if (!WAIT_FOR(udc_fx3_ltssm(dev) == LTSSM_U0, U3_EXIT_TIMEOUT_US,
+			      k_busy_wait(10))) {
+			LOG_ERR("No U0 after U3 exit, LTSSM 0x%02x", udc_fx3_ltssm(dev));
+			return -EIO;
+		}
+
+		return 0;
 	}
 
 	/* Drive K for 10 to 15 ms (TRM 10.11.3, DEV_PWR_CS SIGRSUME) */
 	uib_set(dev, DEV_PWR_CS, DEV_PWR_SIGRSUME);
 	k_msleep(12);
 	uib_clr(dev, DEV_PWR_CS, DEV_PWR_SIGRSUME);
+
+	return 0;
+}
+
+/*
+ * Function Wake device notification: the TP words as the SDK's
+ * CyU3PUsbSendDevNotification(1, iface, 0) builds them.
+ */
+static int udc_fx3_function_wake(const struct device *dev, const uint8_t iface)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	uint8_t addr;
+
+	if (!priv->speed_ss || (udc_fx3_ltssm(dev) != LTSSM_U0)) {
+		return -ENOTSUP;
+	}
+
+	addr = FIELD_GET(PROT_CS_ADDR, uib_rd(dev, PROT_CS));
+	uib_wr(dev, PROT_TP_DW(0), FIELD_PREP(TP_DEV_ADDR, addr) | TP_TYPE);
+	uib_wr(dev, PROT_TP_DW(1),
+	       TP_SUBTYPE_DEV_NOTIF | FIELD_PREP(TP_NOTIF_TYPE, TP_NOTIF_FUNCTION_WAKE) |
+		       FIELD_PREP(TP_NOTIF_IFACE, iface));
+	uib_wr(dev, PROT_TP_DW(2), 0U);
+	uib_set(dev, PROT_LMP_OVERRIDE, LMP_OVERRIDE_TP_SEND);
+	/* The bit clears once the TP is sent (read back 10 us later) */
+	if (!WAIT_FOR((uib_rd(dev, PROT_LMP_OVERRIDE) & LMP_OVERRIDE_TP_SEND) == 0U,
+		      TP_SEND_TIMEOUT_US, k_busy_wait(1))) {
+		LOG_ERR("Function Wake notification not sent");
+		return -EIO;
+	}
 
 	return 0;
 }
@@ -2434,6 +2506,7 @@ static const struct udc_api udc_fx3_api = {
 	.test_mode = udc_fx3_test_mode,
 	.ss_link_policy = udc_fx3_ss_link_policy,
 	.ss_link_request = udc_fx3_ss_link_request,
+	.function_wake = udc_fx3_function_wake,
 	.ep_enable = udc_fx3_ep_enable,
 	.ep_disable = udc_fx3_ep_disable,
 	.ep_set_halt = udc_fx3_ep_set_halt,
