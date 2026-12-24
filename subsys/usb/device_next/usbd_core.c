@@ -136,7 +136,11 @@ static int event_handler_bus_reset(struct usbd_context *const uds_ctx)
 
 	LOG_INF("Actual device speed %u", udc_device_speed(uds_ctx->dev));
 	udc_speed = udc_device_speed(uds_ctx->dev);
+	uds_ctx->status.superspeed = false;
 	switch (udc_speed) {
+	case UDC_BUS_SPEED_SS:
+		uds_ctx->status.superspeed = true;
+		__fallthrough;
 	case UDC_BUS_SPEED_HS:
 		uds_ctx->status.speed = USBD_SPEED_HS;
 		break;

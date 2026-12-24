@@ -325,6 +325,29 @@ static int sreq_set_feature(struct usbd_context *const uds_ctx)
 	return ret;
 }
 
+/*
+ * SET_SEL (with the six bytes of U1/U2 exit latencies) and SET_ISOCH_DELAY
+ * (USB 3.2, 9.4.12 and 9.4.11), sent at SuperSpeed. The stack does not
+ * use the values, as it does not schedule U1/U2 or isochronous timing.
+ */
+static int sreq_superspeed_timing(struct usbd_context *const uds_ctx)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+	const uint16_t len = (setup->bRequest == USB_SREQ_SET_SEL) ? 6U : 0U;
+
+	if (setup->RequestType.recipient != USB_REQTYPE_RECIPIENT_DEVICE ||
+	    setup->wIndex != 0 || setup->wLength != len ||
+	    (setup->bRequest == USB_SREQ_SET_SEL && setup->wValue != 0)) {
+		return -ENOTSUP;
+	}
+
+	if (setup->bRequest == USB_SREQ_SET_SEL && usbd_state_is_default(uds_ctx)) {
+		return -EPERM;
+	}
+
+	return 0;
+}
+
 static int std_request_to_device(struct usbd_context *const uds_ctx,
 				 struct net_buf *const buf)
 {
@@ -346,6 +369,10 @@ static int std_request_to_device(struct usbd_context *const uds_ctx,
 		break;
 	case USB_SREQ_SET_FEATURE:
 		ret = sreq_set_feature(uds_ctx);
+		break;
+	case USB_SREQ_SET_SEL:
+	case USB_SREQ_SET_ISOCH_DELAY:
+		ret = sreq_superspeed_timing(uds_ctx);
 		break;
 	default:
 		ret = -ENOTSUP;
@@ -581,6 +608,7 @@ static struct net_buf *string_ascii7_to_utf16le(struct usbd_context *const uds_c
 static struct net_buf *sreq_get_desc_dev(struct usbd_context *const uds_ctx)
 {
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+	struct usb_device_descriptor ss_desc;
 	struct usb_desc_header *head;
 	struct net_buf *buf;
 	size_t len;
@@ -598,6 +626,14 @@ static struct net_buf *sreq_get_desc_dev(struct usbd_context *const uds_ctx)
 
 	if (head == NULL) {
 		return NULL;
+	}
+
+	if (uds_ctx->status.superspeed) {
+		/* USB 3.2, 9.6.1: bcdUSB 3.x, EP0 of 512 bytes given as 2^9 */
+		memcpy(&ss_desc, head, sizeof(ss_desc));
+		ss_desc.bcdUSB = sys_cpu_to_le16(USB_SRN_3_1);
+		ss_desc.bMaxPacketSize0 = 9U;
+		head = (struct usb_desc_header *)&ss_desc;
 	}
 
 	len = MIN(setup->wLength, head->bLength);
@@ -696,6 +732,22 @@ static struct net_buf *sreq_get_dev_qualifier(struct usbd_context *const uds_ctx
 	return buf;
 }
 
+/*
+ * At SuperSpeed the BOS has a SuperSpeed USB device capability (USB 3.2,
+ * 9.6.2.2), which the stack adds after the application's capabilities.
+ * The exit latencies are the largest allowed.
+ */
+static const struct usb_bos_capability_superspeed_usb bos_cap_ss = {
+	.bLength = sizeof(struct usb_bos_capability_superspeed_usb),
+	.bDescriptorType = USB_DESC_DEVICE_CAPABILITY,
+	.bDevCapabilityType = USB_BOS_CAPABILITY_SUPERSPEED_USB,
+	.bmAttributes = 0,
+	.wSpeedsSupported = sys_cpu_to_le16(BIT(1) | BIT(2) | BIT(3)),
+	.bFunctionalitySupport = 1,
+	.bU1DevExitLat = 10,
+	.wU2DevExitLat = sys_cpu_to_le16(2047),
+};
+
 static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 			       struct usb_bos_descriptor *const root)
 {
@@ -705,6 +757,11 @@ static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 	root->bDescriptorType = USB_DESC_BOS;
 	root->wTotalLength = root->bLength;
 	root->bNumDeviceCaps = 0;
+
+	if (uds_ctx->status.superspeed) {
+		root->wTotalLength += bos_cap_ss.bLength;
+		root->bNumDeviceCaps++;
+	}
 
 	SYS_DLIST_FOR_EACH_CONTAINER(&uds_ctx->descriptors, desc_nd, node) {
 		if (desc_nd->bDescriptorType == USB_DESC_BOS) {
@@ -742,7 +799,7 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 		return NULL;
 	}
 
-	if (sys_le16_to_cpu(dev_dsc->bcdUSB) < 0x0201U) {
+	if (sys_le16_to_cpu(dev_dsc->bcdUSB) < 0x0201U && !uds_ctx->status.superspeed) {
 		return NULL;
 	}
 
@@ -773,9 +830,13 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 
 			len -= MIN(len, desc_nd->bLength);
 			if (len == 0) {
-				break;
+				return buf;
 			}
 		}
+	}
+
+	if (uds_ctx->status.superspeed) {
+		net_buf_add_mem(buf, &bos_cap_ss, MIN(len, bos_cap_ss.bLength));
 	}
 
 	return buf;

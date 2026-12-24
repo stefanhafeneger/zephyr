@@ -184,6 +184,12 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_SREQ_SET_INTERFACE		0x0B
 /** Synch Frame request. */
 #define USB_SREQ_SYNCH_FRAME		0x0C
+
+/** Standard Device Request SET_SEL (SuperSpeed) */
+#define USB_SREQ_SET_SEL		0x30
+
+/** Standard Device Request SET_ISOCH_DELAY (SuperSpeed) */
+#define USB_SREQ_SET_ISOCH_DELAY	0x31
 /** @} */
 
 /**
@@ -533,6 +539,9 @@ struct usb_association_descriptor {
 #define USB_SRN_2_0_1			0x0201
 /** USB 2.1 specification release number. */
 #define USB_SRN_2_1			0x0210
+
+/** USB 3.1 specification release number, for Enhanced SuperSpeed devices. */
+#define USB_SRN_3_1			0x0310
 /** @} */
 
 /**

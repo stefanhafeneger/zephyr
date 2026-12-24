@@ -265,6 +265,11 @@ struct usbd_status {
 	unsigned int self_powered : 1;
 	/** USB device speed */
 	enum usbd_speed speed : 2;
+	/**
+	 * Connected at SuperSpeed. The speed then reads high speed, and the
+	 * stack builds the SuperSpeed descriptors from the high-speed ones.
+	 */
+	unsigned int superspeed : 1;
 };
 
 /**
