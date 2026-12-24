@@ -295,6 +295,23 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 /** @} */
 
 /**
+ * @name SuperSpeed function suspend. See USB 3.2 Table 9-7, Table 9-9 and
+ * Figure 9-5.
+ * @{
+ */
+/** Function suspend feature selector (interface recipient) */
+#define USB_SFS_FUNCTION_SUSPEND	0x00
+/** Suspend option in the upper byte of wIndex: low power suspend state */
+#define USB_SFS_FUNCTION_SUSPEND_LP	BIT(8)
+/** Suspend option in the upper byte of wIndex: function remote wake enabled */
+#define USB_SFS_FUNCTION_SUSPEND_RW	BIT(9)
+/** Interface GetStatus response: function remote wake capable */
+#define USB_GET_STATUS_FUNCTION_RW_CAP	BIT(0)
+/** Interface GetStatus response: function remote wakeup enabled */
+#define USB_GET_STATUS_FUNCTION_RW	BIT(1)
+/** @} */
+
+/**
  * Header of a USB descriptor.
  */
 struct usb_desc_header {

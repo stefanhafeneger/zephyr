@@ -134,6 +134,7 @@ static int sreq_set_configuration(struct usbd_context *const uds_ctx)
 		return -EPERM;
 	}
 
+	uds_ctx->fwake_armed = 0;
 	ret = usbd_config_set(uds_ctx, setup->wValue);
 	if (ret) {
 		LOG_ERR("Failed to set configuration %u, %d",
@@ -220,6 +221,43 @@ static int sreq_feature_ux(struct usbd_context *const uds_ctx, const bool set)
 	return 0;
 }
 
+/*
+ * SuperSpeed SET_FEATURE and CLEAR_FEATURE(FUNCTION_SUSPEND) to the first
+ * interface of a function: wIndex holds the interface in the lower byte
+ * and the suspend options (USB 3.2, Table 9-9) in the upper byte.
+ * Only the function remote wake enable is kept; the stack does not
+ * suspend single functions.
+ */
+static int sreq_function_suspend(struct usbd_context *const uds_ctx, const bool set)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+	struct usbd_config_node *cfg_nd = usbd_config_get_current(uds_ctx);
+	const uint8_t iface = setup->wIndex & 0xFFU;
+	struct usb_cfg_descriptor *cfg_desc;
+
+	if (usbd_bus_speed(uds_ctx) != USBD_SPEED_SS || cfg_nd == NULL) {
+		return -ENOTSUP;
+	}
+
+	cfg_desc = cfg_nd->desc;
+	if (iface >= MIN(cfg_desc->bNumInterfaces, 32U)) {
+		return -ENOTSUP;
+	}
+
+	if (set && (setup->wIndex & USB_SFS_FUNCTION_SUSPEND_RW) != 0U) {
+		if ((cfg_desc->bmAttributes & USB_SCD_REMOTE_WAKEUP) == 0U) {
+			return -ENOTSUP;
+		}
+
+		LOG_DBG("Function remote wake enabled, interface %u", iface);
+		uds_ctx->fwake_armed |= BIT(iface);
+	} else {
+		uds_ctx->fwake_armed &= ~BIT(iface);
+	}
+
+	return 0;
+}
+
 static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 {
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
@@ -267,6 +305,10 @@ static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
+		if (setup->wValue == USB_SFS_FUNCTION_SUSPEND) {
+			ret = sreq_function_suspend(uds_ctx, false);
+		}
+		break;
 	default:
 		break;
 	}
@@ -352,6 +394,10 @@ static int sreq_set_feature(struct usbd_context *const uds_ctx)
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
+		if (setup->wValue == USB_SFS_FUNCTION_SUSPEND) {
+			ret = sreq_function_suspend(uds_ctx, true);
+		}
+		break;
 	default:
 		break;
 	}
@@ -453,9 +499,24 @@ static struct net_buf *sreq_get_status(struct usbd_context *const uds_ctx)
 		response = usbd_ep_is_halted(uds_ctx, ep) ? BIT(0) : 0;
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
-		/* Response is always reset to zero.
+		/*
+		 * Zero at USB 2.0. At SuperSpeed, function remote wake
+		 * capable and enabled (USB 3.2, Figure 9-5).
 		 * TODO: add check if interface exist?
 		 */
+		if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS &&
+		    usbd_config_get_current(uds_ctx) != NULL) {
+			struct usb_cfg_descriptor *cfg_desc =
+				usbd_config_get_current(uds_ctx)->desc;
+			const uint8_t iface = setup->wIndex & 0xFFU;
+
+			if ((cfg_desc->bmAttributes & USB_SCD_REMOTE_WAKEUP) != 0U) {
+				response = USB_GET_STATUS_FUNCTION_RW_CAP;
+			}
+			if (iface < 32U && (uds_ctx->fwake_armed & BIT(iface)) != 0U) {
+				response |= USB_GET_STATUS_FUNCTION_RW;
+			}
+		}
 		break;
 	default:
 		break;

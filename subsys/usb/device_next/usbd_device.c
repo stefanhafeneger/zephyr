@@ -219,6 +219,32 @@ int usbd_wakeup_request(struct usbd_context *const uds_ctx)
 		goto wakeup_request_error;
 	}
 
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		/*
+		 * At SuperSpeed the host enables remote wake per function,
+		 * with SET_FEATURE(FUNCTION_SUSPEND). Leave U3 if the bus is
+		 * suspended, then send a Function Wake notification for every
+		 * function armed.
+		 */
+		if (uds_ctx->fwake_armed == 0) {
+			LOG_WRN("Function remote wake not enabled");
+			ret = -EACCES;
+			goto wakeup_request_error;
+		}
+
+		if (usbd_is_suspended(uds_ctx)) {
+			ret = udc_host_wakeup(uds_ctx->dev);
+		}
+
+		for (uint8_t i = 0; ret == 0 && i < 32U; i++) {
+			if ((uds_ctx->fwake_armed & BIT(i)) != 0U) {
+				ret = udc_function_wake(uds_ctx->dev, i);
+			}
+		}
+
+		goto wakeup_request_error;
+	}
+
 	if (!uds_ctx->status.rwup || !usbd_is_suspended(uds_ctx)) {
 		LOG_WRN("Remote wakeup feature not enabled or not suspended");
 		ret = -EACCES;

@@ -353,6 +353,8 @@ struct usbd_context {
 	sys_dlist_t vreqs;
 	/** Status of the USB device support */
 	struct usbd_status status;
+	/** Interfaces armed for function remote wake at SuperSpeed */
+	uint32_t fwake_armed;
 	/** Pointer to Full-Speed device descriptor */
 	void *fs_desc;
 	/** Pointer to High-Speed device descriptor */

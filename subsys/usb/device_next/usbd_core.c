@@ -152,6 +152,7 @@ static int event_handler_bus_reset(struct usbd_context *const uds_ctx)
 	uds_ctx->status.rwup = false;
 	uds_ctx->status.u1_enable = false;
 	uds_ctx->status.u2_enable = false;
+	uds_ctx->fwake_armed = 0;
 
 	return 0;
 }
