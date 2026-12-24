@@ -54,6 +54,17 @@ struct usbd_hid_descriptor {
 	struct usb_if_descriptor if0_1;
 	struct usb_ep_descriptor alt_hs_in_ep;
 	struct usb_ep_descriptor alt_hs_out_ep;
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	struct usb_ep_descriptor ss_in_ep;
+	struct usb_ss_ep_companion_descriptor ss_in_comp;
+	struct usb_ep_descriptor ss_out_ep;
+	struct usb_ss_ep_companion_descriptor ss_out_comp;
+	struct usb_ep_descriptor alt_ss_in_ep;
+	struct usb_ss_ep_companion_descriptor alt_ss_in_comp;
+	struct usb_ep_descriptor alt_ss_out_ep;
+	struct usb_ss_ep_companion_descriptor alt_ss_out_comp;
+#endif
 };
 
 enum {
@@ -69,6 +80,7 @@ struct hid_device_config {
 	struct usbd_desc_node *const if_desc_data;
 	const struct usb_desc_header *const *fs_desc;
 	const struct usb_desc_header *const *hs_desc;
+	const struct usb_desc_header *const *ss_desc;
 };
 
 struct hid_device_data {
@@ -90,6 +102,12 @@ static inline uint8_t hid_get_in_ep(struct usbd_class_data *const c_data)
 	const struct hid_device_config *dcfg = dev->config;
 	struct usbd_hid_descriptor *desc = dcfg->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->ss_in_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->hs_in_ep.bEndpointAddress;
 	}
@@ -103,6 +121,12 @@ static inline uint8_t hid_get_out_ep(struct usbd_class_data *const c_data)
 	const struct device *dev = usbd_class_get_private(c_data);
 	const struct hid_device_config *dcfg = dev->config;
 	struct usbd_hid_descriptor *desc = dcfg->desc;
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->ss_out_ep.bEndpointAddress;
+	}
+#endif
 
 	if (USBD_SUPPORTS_HIGH_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->hs_out_ep.bEndpointAddress;
@@ -549,6 +573,10 @@ static const void *usbd_hid_get_desc(struct usbd_class_data *const c_data,
 	const struct device *dev = usbd_class_get_private(c_data);
 	const struct hid_device_config *dcfg = dev->config;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		return dcfg->ss_desc;
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return dcfg->hs_desc;
 	}
@@ -710,6 +738,11 @@ static __maybe_unused int hid_dev_set_out_polling(const struct device *dev,
 		desc->hs_out_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
 	}
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	desc->ss_out_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
+	desc->alt_ss_out_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
+#endif
+
 	if (desc->out_ep.bLength == 0) {
 		/* This device does not have output reports. */
 		return -ENOTSUP;
@@ -734,6 +767,11 @@ static __maybe_unused int hid_dev_set_in_polling(const struct device *dev,
 	if (USBD_SUPPORTS_HIGH_SPEED) {
 		desc->hs_in_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
 	}
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	desc->ss_in_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
+	desc->alt_ss_in_ep.bInterval = USB_HS_INT_EP_INTERVAL(period_us);
+#endif
 
 	desc->in_ep.bInterval = USB_FS_INT_EP_INTERVAL(period_us);
 
@@ -830,6 +868,12 @@ static const struct hid_device_driver_api hid_device_api = {
 		.hs_in_ep = HID_IN_EP_DEFINE(n, 1, 1),				\
 		.out_ep = HID_OUT_EP_DEFINE_OR_ZERO(n, 0, 1),			\
 		.hs_out_ep = HID_OUT_EP_DEFINE_OR_ZERO(n, 1, 1),		\
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (				\
+		.ss_in_ep = HID_SS_IN_EP_DEFINE(n, 1),				\
+		.ss_in_comp = HID_SS_IN_COMP_DEFINE(n, 1),			\
+		.ss_out_ep = HID_SS_OUT_EP_DEFINE_OR_ZERO(n, 1),		\
+		.ss_out_comp = HID_SS_OUT_COMP_DEFINE_OR_ZERO(n, 1),		\
+		))								\
 	};									\
 										\
 	const static struct usb_desc_header *const hid_fs_desc_##n[] = {	\
@@ -846,7 +890,20 @@ static const struct hid_device_driver_api hid_device_api = {
 		(struct usb_desc_header *) &hid_desc_##n.hs_in_ep,		\
 		(struct usb_desc_header *) &hid_desc_##n.hs_out_ep,		\
 		NULL,								\
-	}
+	};									\
+										\
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (					\
+	const static struct usb_desc_header *const hid_ss_desc_##n[] = {	\
+		(struct usb_desc_header *) &hid_desc_##n.if0,			\
+		(struct usb_desc_header *) &hid_desc_##n.hid,			\
+		(struct usb_desc_header *) &hid_desc_##n.ss_in_ep,		\
+		(struct usb_desc_header *) &hid_desc_##n.ss_in_comp,		\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
+		((struct usb_desc_header *) &hid_desc_##n.ss_out_ep,		\
+		 (struct usb_desc_header *) &hid_desc_##n.ss_out_comp,), ())	\
+		NULL,								\
+	};									\
+	))
 
 #define USBD_HID_INTERFACE_ALTERNATE_DEFINE(n)					\
 	static struct usbd_hid_descriptor hid_desc_##n = {			\
@@ -859,6 +916,16 @@ static const struct hid_device_driver_api hid_device_api = {
 		.if0_1 = HID_INTERFACE_DEFINE(n, 1),				\
 		.alt_hs_in_ep = HID_IN_EP_DEFINE(n, 1, 1),			\
 		.alt_hs_out_ep = HID_OUT_EP_DEFINE_OR_ZERO(n, 1, 1),		\
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (				\
+		.ss_in_ep = HID_SS_IN_EP_DEFINE(n, 0),				\
+		.ss_in_comp = HID_SS_IN_COMP_DEFINE(n, 0),			\
+		.ss_out_ep = HID_SS_OUT_EP_DEFINE_OR_ZERO(n, 0),		\
+		.ss_out_comp = HID_SS_OUT_COMP_DEFINE_OR_ZERO(n, 0),		\
+		.alt_ss_in_ep = HID_SS_IN_EP_DEFINE(n, 1),			\
+		.alt_ss_in_comp = HID_SS_IN_COMP_DEFINE(n, 1),			\
+		.alt_ss_out_ep = HID_SS_OUT_EP_DEFINE_OR_ZERO(n, 1),		\
+		.alt_ss_out_comp = HID_SS_OUT_COMP_DEFINE_OR_ZERO(n, 1),	\
+		))								\
 	};									\
 										\
 	const static struct usb_desc_header *const hid_fs_desc_##n[] = {	\
@@ -881,7 +948,27 @@ static const struct hid_device_driver_api hid_device_api = {
 	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
 		((struct usb_desc_header *) &hid_desc_##n.alt_hs_out_ep,), ())	\
 		NULL,								\
-	}
+	};									\
+										\
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (					\
+	const static struct usb_desc_header *const hid_ss_desc_##n[] = {	\
+		(struct usb_desc_header *) &hid_desc_##n.if0,			\
+		(struct usb_desc_header *) &hid_desc_##n.hid,			\
+		(struct usb_desc_header *) &hid_desc_##n.ss_in_ep,		\
+		(struct usb_desc_header *) &hid_desc_##n.ss_in_comp,		\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
+		((struct usb_desc_header *) &hid_desc_##n.ss_out_ep,		\
+		 (struct usb_desc_header *) &hid_desc_##n.ss_out_comp,), ())	\
+		(struct usb_desc_header *)&hid_desc_##n.if0_1,			\
+		(struct usb_desc_header *) &hid_desc_##n.hid,			\
+		(struct usb_desc_header *) &hid_desc_##n.alt_ss_in_ep,		\
+		(struct usb_desc_header *) &hid_desc_##n.alt_ss_in_comp,	\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
+		((struct usb_desc_header *) &hid_desc_##n.alt_ss_out_ep,	\
+		 (struct usb_desc_header *) &hid_desc_##n.alt_ss_out_comp,), ()) \
+		NULL,								\
+	};									\
+	))
 
 #define USBD_HID_INTERFACE_DEFINE(n)						\
 	COND_CODE_1(HID_ALL_MPS_LESS_65(n),					\
@@ -915,6 +1002,9 @@ static const struct hid_device_driver_api hid_device_api = {
 		.pool_out = HID_OUT_POOL_ADDR(n),				\
 		.fs_desc = hid_fs_desc_##n,					\
 		.hs_desc = hid_hs_desc_##n,					\
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (				\
+		.ss_desc = hid_ss_desc_##n,					\
+		))								\
 		IF_ENABLED(DT_INST_NODE_HAS_PROP(n, label), (			\
 		.if_desc_data = &hid_if_desc_data_##n,				\
 		))								\
