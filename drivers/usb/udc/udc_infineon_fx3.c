@@ -87,7 +87,12 @@
  *
  * USB 2.0 test modes are set in DEV_CS on SET_FEATURE(TEST_MODE).
  *
- * Not yet supported: at SuperSpeed, function suspend and remote wakeup.
+ * Not supported at SuperSpeed: function suspend and remote wakeup. With
+ * the link in U3, setting LNK_DEVICE_POWER_CONTROL.EXIT_LP sends the U3
+ * wakeup LFPS (a Mac's root port leaves U3), but the controller never
+ * detects the host's LFPS answer (LNK_LFPS_OBSERVE stays 0), stays in U3,
+ * and the host's port drops to SS.Inactive. The SDK's own firmware
+ * (CyU3PUsbSetLinkPowerState(CyU3PUsbLPM_U0)) fails the same way.
  */
 
 #include "udc_common.h"
