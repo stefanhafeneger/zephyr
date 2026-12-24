@@ -79,9 +79,20 @@
  * At SuperSpeed, isochronous timestamp packets are reported as SOF.
  * The host's request for U3 is always accepted, and the link reaching
  * U3 and coming back to U0 are reported as suspend and resume (the boot
- * firmware does the same). U1 and U2 are left to the controller
- * (automatic accept); the boot firmware's U1/U2 handling and PHY
- * workarounds are not done, as the Mac never used U1 or U2.
+ * firmware does the same).
+ *
+ * The host's requests for U1 and U2 are answered by policy (TRM
+ * 10.15.13): by the controller from pending activity (AUTO_U1/U2, the
+ * default), always accepted (YES_U1/U2) or always rejected (NO_U1/U2). A
+ * Force_LinkPM_Accept from the host overrides the policy with accept
+ * until the host clears it (PROT_LMP_RECEIVED, from the SDK header; the
+ * boot firmware does the same). The device can ask for U1 or U2 from U0
+ * (TX_U1/U2) and for U0 from U1 or U2 (EXIT_LP). The link entering U1 or
+ * U2 and coming back to U0 is reported as UDC_EVT_SS_LINK_STATE, with
+ * the state the link is in when the thread runs, so a short excursion can
+ * be reported once. The boot firmware's extra U1/U2 handling (NAK all
+ * endpoints in U1/U2, reject Ux for a while after an exit, PHY RX_VALID
+ * in U2) is not done: the Mac used as test host never requests U1 or U2.
  *
  * Remote wakeup at USB 2.0 drives resume signalling for 12 ms.
  *
@@ -214,15 +225,24 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LNK_PHY_TX_TRIM          0x303CU
 #define TX_TRIM_SDK              0x0B569011U /* SDK: 900 mV amplitude, de-emphasis 17 */
 #define LNK_DEVICE_POWER_CONTROL 0x3050U
+#define PWR_TX_U1                BIT(0) /* send LGO_U1 */
+#define PWR_TX_U2                BIT(1) /* send LGO_U2 */
 #define PWR_TX_LAU               BIT(7) /* accept the requested power state */
+#define PWR_EXIT_LP              BIT(9) /* leave U1, U2 or U3 */
 #define PWR_AUTO_U1              BIT(26)
 #define PWR_AUTO_U2              BIT(27)
+#define PWR_NO_U1                BIT(28)
+#define PWR_NO_U2                BIT(29)
+#define PWR_YES_U1               BIT(30)
+#define PWR_YES_U2               BIT(31)
 #define LNK_LTSSM_STATE          0x3054U
 #define LTSSM_STATE              GENMASK(5, 0)
 #define LTSSM_OVERRIDE_EN        BIT(12) /* with value 0: SS.Disabled */
 #define LTSSM_POLLING_LFPS       0x08U
 #define LTSSM_POLLING_RXEQ       0x09U
 #define LTSSM_U0                 0x10U
+#define LTSSM_U1                 0x11U
+#define LTSSM_U2                 0x12U
 #define LTSSM_U3                 0x13U
 #define LNK_COMPLIANCE_PATTERN_8 0x3158U
 #define CP8_LFPS                 BIT(11)
@@ -240,6 +260,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define PROT_CS_SETUP_CLR_BUSY  BIT(16)
 #define PROT_INTR               0x3404U
 #define PROT_INTR_MASK          0x3408U
+#define PROT_LMP_RCV            BIT(0) /* an LMP came in (SDK header) */
 #define PROT_LMP_PORT_CAP       BIT(2)
 #define PROT_LMP_PORT_CFG       BIT(3)
 #define PROT_TIMEOUT_PORT_CAP   BIT(4)
@@ -253,6 +274,8 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LMP_RX_DISABLE          BIT(15)
 #define PROT_SETUPDAT0          0x3438U
 #define PROT_SETUPDAT1          0x343CU
+#define PROT_LMP_RECEIVED       0x345CU /* fields from the SDK header */
+#define LMP_FORCE_LINKPM_ACCEPT BIT(8)
 #define PROT_LMP_PORT_CFG_TX    0x3470U /* SDK header; not in the TRM */
 #define LMP_SEND                BIT(31)
 #define PROT_EPI_CS1(n)         (0x3500U + 4U * (n))
@@ -294,9 +317,10 @@ enum {
 	EVT_EP = BIT(5), /* see ep_queued, ep_done and ep_err */
 	EVT_VBUS = BIT(6),
 	EVT_FALLBACK = BIT(7), /* USB 3.0 link failed, go on at USB 2.0 */
+	EVT_SS_LINK = BIT(8),  /* the link entered or left U1 or U2 */
 };
 
-#define EVT_ALL GENMASK(7, 0)
+#define EVT_ALL GENMASK(8, 0)
 
 /* USB 3.0 failures in a row before staying at USB 2.0 */
 #define UDC_FX3_SS_TRIES 5U
@@ -355,6 +379,13 @@ struct udc_fx3_data {
 	uint8_t ltssm;
 	/* The link went to U3 and has not come back to U0 */
 	bool ss_suspended;
+	/* Policies for the host's U1 and U2 requests (enum udc_ss_link_policy) */
+	uint8_t u1_policy;
+	uint8_t u2_policy;
+	/* The host sent Force_LinkPM_Accept */
+	bool force_pm_accept;
+	/* U0, U1 or U2 as last seen (enum udc_ss_link_state) */
+	uint8_t ss_link;
 	/* LNK_PHY_MPLL_STATUS before the USB 3.0 setup changed it */
 	uint32_t mpll_reset;
 	/* USB 3.0 failures since the last USB 3.0 connection */
@@ -990,6 +1021,9 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 			udc_set_suspended(dev, false);
 			udc_submit_event(dev, UDC_EVT_RESUME, 0);
 		}
+		if ((evt & EVT_SS_LINK) != 0U) {
+			udc_submit_event(dev, UDC_EVT_SS_LINK_STATE, priv->ss_link);
+		}
 		if (((evt & EVT_FALLBACK) != 0U) &&
 		    ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) != 0U)) {
 			udc_fx3_fallback(dev);
@@ -1112,6 +1146,19 @@ static int udc_fx3_ss_phy_write(const struct device *dev, uint16_t addr, uint16_
  * and writes the PHY (see the top), then EP0 is set up; a warm or hot
  * reset sets EP0 up again and is a bus reset for the stack.
  */
+/* LNK_DEVICE_POWER_CONTROL's answer to the host's U1 and U2 requests */
+static uint32_t udc_fx3_ux_policy(const struct udc_fx3_data *priv)
+{
+	static const uint32_t u1[] = {PWR_AUTO_U1, PWR_YES_U1, PWR_NO_U1};
+	static const uint32_t u2[] = {PWR_AUTO_U2, PWR_YES_U2, PWR_NO_U2};
+
+	if (priv->force_pm_accept) {
+		return PWR_YES_U1 | PWR_YES_U2;
+	}
+
+	return u1[priv->u1_policy] | u2[priv->u2_policy];
+}
+
 static uint32_t udc_fx3_lnk_isr(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
@@ -1145,6 +1192,13 @@ static uint32_t udc_fx3_lnk_isr(const struct device *dev)
 		} else if ((st == LTSSM_U0) && priv->ss_suspended) {
 			priv->ss_suspended = false;
 			evt |= EVT_RESUME;
+		}
+		if ((st == LTSSM_U1) || (st == LTSSM_U2)) {
+			priv->ss_link = (st == LTSSM_U1) ? UDC_SS_LINK_U1 : UDC_SS_LINK_U2;
+			evt |= EVT_SS_LINK;
+		} else if ((st == LTSSM_U0) && (priv->ss_link != UDC_SS_LINK_U0)) {
+			priv->ss_link = UDC_SS_LINK_U0;
+			evt |= EVT_SS_LINK;
 		}
 		priv->ltssm = st;
 	}
@@ -1202,6 +1256,14 @@ static uint32_t udc_fx3_prot_isr(const struct device *dev)
 
 	uib_wr(dev, PROT_INTR, pi);
 
+	if ((pi & PROT_LMP_RCV) != 0U) {
+		bool force = (uib_rd(dev, PROT_LMP_RECEIVED) & LMP_FORCE_LINKPM_ACCEPT) != 0U;
+
+		if (force != priv->force_pm_accept) {
+			priv->force_pm_accept = force;
+			uib_wr(dev, LNK_DEVICE_POWER_CONTROL, udc_fx3_ux_policy(priv));
+		}
+	}
 	if ((pi & PROT_LMP_PORT_CAP) != 0U) {
 		uib_wr(dev, PROT_LMP_PORT_CAP_TIMER, LMP_TX_DISABLE | LMP_RX_DISABLE);
 		priv->lmp_cap = true;
@@ -1571,6 +1633,61 @@ static int udc_fx3_set_address(const struct device *dev, const uint8_t addr)
  * Test_Force_Enable is for hubs only. Leaving a test mode needs a power
  * cycle.
  */
+static int udc_fx3_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+				  const enum udc_ss_link_policy u2)
+{
+	const struct udc_fx3_config *config = dev->config;
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	unsigned int key;
+
+	if (!config->ss) {
+		return -ENOTSUP;
+	}
+
+	key = irq_lock();
+	priv->u1_policy = u1;
+	priv->u2_policy = u2;
+	if (priv->speed_ss) {
+		uib_wr(dev, LNK_DEVICE_POWER_CONTROL, udc_fx3_ux_policy(priv));
+	}
+	irq_unlock(key);
+
+	return 0;
+}
+
+/* U1 or U2 from U0 (LGO_U1/U2 to the host), U0 from U1 or U2 (TRM 10.15.13) */
+static int udc_fx3_ss_link_request(const struct device *dev, const enum udc_ss_link_state state)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	unsigned int key;
+	uint8_t st;
+	int ret = 0;
+
+	if (!priv->speed_ss) {
+		return -EPERM;
+	}
+
+	key = irq_lock();
+	st = FIELD_GET(LTSSM_STATE, uib_rd(dev, LNK_LTSSM_STATE));
+	if (state == UDC_SS_LINK_U0) {
+		if ((st == LTSSM_U1) || (st == LTSSM_U2)) {
+			uib_wr(dev, LNK_DEVICE_POWER_CONTROL,
+			       udc_fx3_ux_policy(priv) | PWR_EXIT_LP);
+		} else if (st != LTSSM_U0) {
+			ret = -EBUSY;
+		}
+	} else if (st != LTSSM_U0) {
+		ret = -EBUSY;
+	} else {
+		uib_wr(dev, LNK_DEVICE_POWER_CONTROL,
+		       udc_fx3_ux_policy(priv) |
+			       ((state == UDC_SS_LINK_U1) ? PWR_TX_U1 : PWR_TX_U2));
+	}
+	irq_unlock(key);
+
+	return ret;
+}
+
 static int udc_fx3_test_mode(const struct device *dev, const uint8_t mode, const bool dryrun)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
@@ -1642,7 +1759,9 @@ static void udc_fx3_ss_enable(const struct device *dev)
 
 	uib_wr(dev, LNK_INTR, UINT32_MAX);
 	uib_wr(dev, PROT_INTR, UINT32_MAX);
-	uib_wr(dev, LNK_DEVICE_POWER_CONTROL, PWR_AUTO_U1 | PWR_AUTO_U2);
+	priv->force_pm_accept = false;
+	priv->ss_link = UDC_SS_LINK_U0;
+	uib_wr(dev, LNK_DEVICE_POWER_CONTROL, udc_fx3_ux_policy(priv));
 	for (size_t i = 0; i < ARRAY_SIZE(lnk_timers); i++) {
 		uib_wr(dev, lnk_timers[i].off, lnk_timers[i].val);
 	}
@@ -1674,7 +1793,7 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	uib_wr(dev, LNK_INTR_MASK,
 	       LNK_STATE_CHG | LNK_LGO_U3 | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
 	uib_wr(dev, PROT_INTR_MASK,
-	       PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
+	       PROT_LMP_RCV | PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
 		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK |
 		       (IS_ENABLED(CONFIG_UDC_ENABLE_SOF) ? PROT_ITP : 0U));
 	uib_wr(dev, UIB_INTR_MASK,
@@ -2070,6 +2189,8 @@ static const struct udc_api udc_fx3_api = {
 	.set_address = udc_fx3_set_address,
 	.host_wakeup = udc_fx3_host_wakeup,
 	.test_mode = udc_fx3_test_mode,
+	.ss_link_policy = udc_fx3_ss_link_policy,
+	.ss_link_request = udc_fx3_ss_link_request,
 	.ep_enable = udc_fx3_ep_enable,
 	.ep_disable = udc_fx3_ep_disable,
 	.ep_set_halt = udc_fx3_ep_set_halt,
