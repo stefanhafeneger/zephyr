@@ -500,6 +500,9 @@
 #define UAC2_ALLOWED_AT_HIGH_SPEED(node)					\
 	DT_PROP(node, high_speed)
 
+#define UAC2_ALLOWED_AT_SUPER_SPEED(node)					\
+	DT_PROP(node, super_speed)
+
 /* 4.6 Interface Association Descriptor */
 #define UAC2_INTERFACE_ASSOCIATION_DESCRIPTOR(node)				\
 	0x08,						/* bLength */		\
@@ -519,6 +522,11 @@
 	))									\
 	IF_ENABLED(UAC2_ALLOWED_AT_HIGH_SPEED(node), (				\
 		static uint8_t DESCRIPTOR_NAME(hs_iad, node)[] = {		\
+			UAC2_INTERFACE_ASSOCIATION_DESCRIPTOR(node)		\
+		};								\
+	))									\
+	IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(node), (				\
+		static uint8_t DESCRIPTOR_NAME(ss_iad, node)[] = {		\
 			UAC2_INTERFACE_ASSOCIATION_DESCRIPTOR(node)		\
 		};								\
 	))
@@ -549,6 +557,11 @@
 	))									\
 	IF_ENABLED(UAC2_ALLOWED_AT_HIGH_SPEED(node), (				\
 		static uint8_t DESCRIPTOR_NAME(hs_ac_interface, node)[] = {	\
+			AC_INTERFACE_DESCRIPTOR(node)				\
+		};								\
+	))									\
+	IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(node), (				\
+		static uint8_t DESCRIPTOR_NAME(ss_ac_interface, node)[] = {	\
 			AC_INTERFACE_DESCRIPTOR(node)				\
 		};								\
 	))
@@ -665,6 +678,9 @@
 	))									\
 	IF_ENABLED(UAC2_ALLOWED_AT_HIGH_SPEED(DT_PARENT(node)), (		\
 		AS_INTERFACE_HS_DESCRIPTOR_ARRAY(node, alternate, numendpoints)	\
+	))									\
+	IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(DT_PARENT(node)), (		\
+		AS_INTERFACE_SS_DESCRIPTOR_ARRAY(node, alternate, numendpoints)	\
 	))
 
 #define AS_INTERFACE_FS_DESCRIPTOR_PTR(node, altnum)				\
@@ -866,6 +882,8 @@ Apply only for working with non-compliant Windows UAC2 driver"
 		AS_FS_DESCRIPTORS_ARRAYS(node)))				\
 	IF_ENABLED(UAC2_ALLOWED_AT_HIGH_SPEED(DT_PARENT(node)), (		\
 		AS_HS_DESCRIPTORS_ARRAYS(node)))				\
+	IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(DT_PARENT(node)), (		\
+		AS_SS_DESCRIPTORS_ARRAYS(node)))				\
 	IF_ENABLED(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node), (			\
 		AS_ISOCHRONOUS_DATA_ENDPOINT_CS_DESCRIPTORS_ARRAYS(node)))
 
@@ -908,7 +926,9 @@ Apply only for working with non-compliant Windows UAC2 driver"
 	AC_INTERFACE_HEADER_DESCRIPTOR_ARRAY(node)				\
 	ENTITY_HEADERS_ARRAYS(node)						\
 	IF_ENABLED(DT_PROP(node, interrupt_endpoint), (				\
-		AC_ENDPOINT_DESCRIPTOR_ARRAY(node)))
+		AC_ENDPOINT_DESCRIPTOR_ARRAY(node)				\
+		IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(node), (			\
+			AC_ENDPOINT_SS_COMPANION_DESCRIPTOR_ARRAY(node)))))
 
 #define UAC2_AUDIO_CONTROL_COMMON_DESCRIPTOR_PTRS(node)				\
 	AC_INTERFACE_HEADER_DESCRIPTOR_PTR(node)				\
@@ -1008,6 +1028,147 @@ Apply only for working with non-compliant Windows UAC2 driver"
 #define UAC2_DESCRIPTOR_AS_FEEDBACK_EP_INDEX(node)				\
 	UAC2_DESCRIPTOR_AS_DESC_END_COUNT(node)					\
 	- AS_EXPLICIT_FEEDBACK_ENDPOINT_DESCRIPTOR_COUNT(node)
+
+/*
+ * SuperSpeed descriptors. Each endpoint descriptor is followed by its
+ * companion descriptor (USB 3.2, 9.6.7), before any class-specific
+ * endpoint descriptor. Endpoints keep the high-speed bytes per interval
+ * and interval: packets of up to 1024 bytes, and a burst for the rest.
+ */
+#define SS_ENDPOINT_COMPANION_DESCRIPTOR(burst, bytes_per_interval)		\
+	0x06,					/* bLength */			\
+	USB_DESC_SS_ENDPOINT_COMPANION,		/* bDescriptorType */		\
+	(burst),				/* bMaxBurst */			\
+	0x00,					/* bmAttributes */		\
+	U16_LE(bytes_per_interval),		/* wBytesPerInterval */
+
+#define AC_ENDPOINT_SS_COMPANION_DESCRIPTOR_ARRAY(node)				\
+	static uint8_t DESCRIPTOR_NAME(ac_endpoint_ss_comp, node)[] = {		\
+		SS_ENDPOINT_COMPANION_DESCRIPTOR(0, 0x06)			\
+	};
+
+#define UAC2_INTERFACE_ASSOCIATION_SS_DESCRIPTOR_PTR(node)			\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_iad, node),
+
+#define AC_INTERFACE_SS_DESCRIPTOR_PTR(node)					\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_ac_interface, node),
+
+#define UAC2_AUDIO_CONTROL_SS_DESCRIPTOR_PTRS(node)				\
+	AC_INTERFACE_SS_DESCRIPTOR_PTR(node)					\
+	AC_INTERFACE_HEADER_DESCRIPTOR_PTR(node)				\
+	ENTITY_HEADERS_PTRS(node)						\
+	IF_ENABLED(DT_PROP(node, interrupt_endpoint), (				\
+		AC_ENDPOINT_DESCRIPTOR_PTR(node)				\
+		(struct usb_desc_header *) &DESCRIPTOR_NAME(ac_endpoint_ss_comp, node),))
+
+#define AS_INTERFACE_SS_DESCRIPTOR_ARRAY(node, alternate, numendpoints)		\
+	static uint8_t DESCRIPTOR_NAME(ss_as_if_alt##alternate, node)[] = {	\
+		AS_INTERFACE_DESCRIPTOR(node, alternate, numendpoints)		\
+	};
+
+#define AS_INTERFACE_SS_DESCRIPTOR_PTR(node, altnum)				\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_as_if_alt##altnum, node),
+
+#define AS_SS_DATA_EP_BYTES_PER_INTERVAL(node)					\
+	AS_HS_DATA_EP_TPL(node)
+
+#define AS_SS_DATA_EP_MAX_PACKET_SIZE(node)					\
+	MIN(AS_SS_DATA_EP_BYTES_PER_INTERVAL(node), 1024)
+
+#define AS_SS_DATA_EP_MAX_BURST(node)						\
+	(DIV_ROUND_UP(AS_SS_DATA_EP_BYTES_PER_INTERVAL(node), 1024) - 1)
+
+#define STANDARD_AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTOR(node)		\
+	0x07,						/* bLength */		\
+	USB_DESC_ENDPOINT,				/* bDescriptorType */	\
+	AS_DATA_EP_ADDR(node),				/* bEndpointAddress */	\
+	AS_DATA_EP_ATTR(node),				/* bmAttributes */	\
+	U16_LE(AS_SS_DATA_EP_MAX_PACKET_SIZE(node)),	/* wMaxPacketSize */	\
+	AS_HS_DATA_EP_BINTERVAL(node),			/* bInterval */
+
+#define AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTORS_ARRAYS(node)		\
+	static uint8_t DESCRIPTOR_NAME(ss_std_data_ep, node)[] = {		\
+		STANDARD_AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTOR(node)	\
+	};									\
+	static uint8_t DESCRIPTOR_NAME(ss_data_ep_comp, node)[] = {		\
+		SS_ENDPOINT_COMPANION_DESCRIPTOR(AS_SS_DATA_EP_MAX_BURST(node),	\
+			AS_SS_DATA_EP_BYTES_PER_INTERVAL(node))			\
+	};
+
+#define AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTORS_PTRS(node)			\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_std_data_ep, node),	\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_data_ep_comp, node),	\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(cs_data_ep, node),
+
+#define AS_EXPLICIT_FEEDBACK_SS_DESCRIPTOR_ARRAY(node)				\
+	static uint8_t DESCRIPTOR_NAME(ss_feedback_ep, node)[] = {		\
+		AS_EXPLICIT_FEEDBACK_ENDPOINT_HS_DESCRIPTOR(node)		\
+	};									\
+	static uint8_t DESCRIPTOR_NAME(ss_feedback_ep_comp, node)[] = {		\
+		SS_ENDPOINT_COMPANION_DESCRIPTOR(0, 0x04)			\
+	};
+
+#define AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_PTR(node)			\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_feedback_ep, node),	\
+	(struct usb_desc_header *) &DESCRIPTOR_NAME(ss_feedback_ep_comp, node),
+
+#define AS_SS_DESCRIPTORS_ARRAYS(node)						\
+	IF_ENABLED(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node), (			\
+		AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTORS_ARRAYS(node)	\
+		IF_ENABLED(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node), (		\
+			AS_EXPLICIT_FEEDBACK_SS_DESCRIPTOR_ARRAY(node)))	\
+	))
+
+#define AS_SS_DESCRIPTORS_PTRS(node)						\
+	AS_INTERFACE_SS_DESCRIPTOR_PTR(node, 0)					\
+	IF_ENABLED(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node), (			\
+		AS_INTERFACE_SS_DESCRIPTOR_PTR(node, 1)))			\
+	AUDIO_STREAMING_INTERFACE_DESCRIPTORS_PTRS(node)			\
+	IF_ENABLED(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node), (			\
+		AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTORS_PTRS(node)		\
+		IF_ENABLED(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node), (		\
+			AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_PTR(node)))	\
+	))
+
+#define AS_SS_DESCRIPTORS_PTRS_IF_AUDIOSTREAMING(node)				\
+	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
+		AS_SS_DESCRIPTORS_PTRS(node)))
+
+#define UAC2_SS_DESCRIPTOR_PTRS(node)						\
+	UAC2_INTERFACE_ASSOCIATION_SS_DESCRIPTOR_PTR(node)			\
+	UAC2_AUDIO_CONTROL_SS_DESCRIPTOR_PTRS(node)				\
+	DT_FOREACH_CHILD(node, AS_SS_DESCRIPTORS_PTRS_IF_AUDIOSTREAMING)	\
+	NULL
+
+#define UAC2_SS_DESCRIPTOR_PTRS_ARRAY(node)					\
+	COND_CODE_1(UAC2_ALLOWED_AT_SUPER_SPEED(node),				\
+		({UAC2_SS_DESCRIPTOR_PTRS(node)}), ({NULL}))
+
+/* The same as the indexes above, inside UAC2_SS_DESCRIPTOR_PTRS() */
+#define COUNT_AS_SS_DESCRIPTORS_UP_TO_IDX(node, idx)				\
+	(COUNT_PTRS(AS_SS_DESCRIPTORS_PTRS_IF_AUDIOSTREAMING(node))) *		\
+	(DT_NODE_CHILD_IDX(node) <= idx)
+
+#define UAC2_SS_DESCRIPTOR_AS_DESC_END_COUNT(node)				\
+	(COUNT_PTRS(								\
+		UAC2_INTERFACE_ASSOCIATION_SS_DESCRIPTOR_PTR(DT_PARENT(node))	\
+		UAC2_AUDIO_CONTROL_SS_DESCRIPTOR_PTRS(DT_PARENT(node))		\
+	)) + DT_FOREACH_CHILD_SEP_VARGS(DT_PARENT(node),			\
+		COUNT_AS_SS_DESCRIPTORS_UP_TO_IDX, (+),				\
+		DT_NODE_CHILD_IDX(node))
+
+#define AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_COUNT(node)			\
+	COND_CODE_1(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node), (COUNT_PTRS(	\
+		AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_PTR(node))), (0))
+
+#define UAC2_SS_DESCRIPTOR_AS_DATA_EP_INDEX(node)				\
+	UAC2_SS_DESCRIPTOR_AS_DESC_END_COUNT(node)				\
+	- AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_COUNT(node)		\
+	- COUNT_PTRS(AS_ISOCHRONOUS_DATA_ENDPOINT_SS_DESCRIPTORS_PTRS(node))
+
+#define UAC2_SS_DESCRIPTOR_AS_FEEDBACK_EP_INDEX(node)				\
+	UAC2_SS_DESCRIPTOR_AS_DESC_END_COUNT(node)				\
+	- AS_EXPLICIT_FEEDBACK_ENDPOINT_SS_DESCRIPTOR_COUNT(node)
 
 /* Helper macros to validate USB Audio Class 2 devicetree entries.
  * Macros above do rely on the assumptions checked below.
