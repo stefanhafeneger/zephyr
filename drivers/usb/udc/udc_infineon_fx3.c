@@ -10,7 +10,8 @@
  * (USB 2.0 device), 10.9-10.13 (UIB registers), 5.5 and 10.25 (DMA
  * sockets). GCTL_CONTROL's bits and the order of the bring-up steps are
  * from the FX3 SDK's boot firmware (cyfx3usb.c) and register headers;
- * the SDK's library-only PHY tuning (CyFx3Usb2PhySetup) is not done.
+ * the USB 2.0 PHY tuning is the value the SDK library's CyFx3Usb2PhySetup
+ * writes, in the TRM's PHY_CONF fields.
  *
  * Endpoint data moves through DMA: endpoint n IN is socket n of the UIB
  * (egress) adapter, endpoint n OUT socket n of the UIBIN (ingress)
@@ -130,6 +131,10 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define UIB_INTR_LNK          BIT(8)
 #define UIB_INTR_PROT         BIT(9)
 #define PHY_CLK_AND_TEST      0x1008U
+#define PHY_CONF              0x100CU
+#define PHY_CONF_PREEMDEPTH   BIT(23)
+#define PHY_CONF_ENPRE        BIT(22)
+#define PHY_CONF_HSDRVSLOPE   GENMASK(8, 5)
 #define PHY_DATABUS16_8       BIT(0)
 #define PHY_VLOAD             BIT(4)
 #define PHY_SUSPEND_N         BIT(29)
@@ -1689,6 +1694,14 @@ static void udc_fx3_hs_enable(const struct device *dev)
 	k_busy_wait(2);
 	uib_wr(dev, OTG_CTRL, OTG_DEV_ENABLE);
 	k_busy_wait(100);
+	/*
+	 * The SDK's high-speed transmitter tuning (CyFx3Usb2PhySetup writes
+	 * 0x00D4A480): pre-emphasis on and HSDRVSLOPE 4 over the reset value
+	 * (TRM 10.10.2).
+	 */
+	uib_wr(dev, PHY_CONF,
+	       (uib_rd(dev, PHY_CONF) & ~PHY_CONF_HSDRVSLOPE) | PHY_CONF_PREEMDEPTH |
+		       PHY_CONF_ENPRE | FIELD_PREP(PHY_CONF_HSDRVSLOPE, 4U));
 	uib_wr(dev, PHY_CLK_AND_TEST, PHY_DATABUS16_8 | PHY_VLOAD | PHY_SUSPEND_N | PHY_EN_SWITCH);
 	k_busy_wait(80);
 
