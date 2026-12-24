@@ -25,10 +25,12 @@ config USBD_MSC_LUNS_PER_INSTANCE
 
 config USBD_MSC_SCSI_BUFFER_SIZE
 	int "SCSI Buffer size"
+	default 1024 if USBD_MAX_SPEED_SUPER
 	default 512
 	help
-	  Buffer size must be able to hold at least one sector. All LUNs within
-	  single instance share the SCSI buffer.
+	  Buffer size must be able to hold at least one sector and one bulk
+	  packet (1024 bytes at SuperSpeed). All LUNs within single instance
+	  share the SCSI buffer.
 
 config USBD_MSC_DOUBLE_BUFFERING
 	bool "SCSI double buffering"
