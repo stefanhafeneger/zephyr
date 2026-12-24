@@ -252,7 +252,9 @@ struct udc_buf_info {
 	int err;
 	/**
 	 * SuperSpeed bulk stream ID (1 to 2^MaxStreams) on an endpoint with
-	 * streams, 0 on other endpoints
+	 * streams, 0 on other endpoints. Which IDs are active is agreed by the
+	 * class with the host (USB 3.2 4.4.6.4); queue OUT transfers only on
+	 * those, as the controller may start any stream that has one.
 	 */
 	uint16_t stream_id;
 } __packed;
