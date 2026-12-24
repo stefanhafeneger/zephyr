@@ -161,6 +161,37 @@ enum udc_event_type {
 	 * levels or application.
 	 */
 	UDC_EVT_ERROR,
+	/**
+	 * SuperSpeed link power state change, the value is the state the
+	 * link is now in (enum udc_ss_link_state)
+	 */
+	UDC_EVT_SS_LINK_STATE,
+};
+
+/**
+ * @brief SuperSpeed link power states (USB 3.2, 7.2.4.2)
+ *
+ * U3 is suspend; only the host can request it.
+ */
+enum udc_ss_link_state {
+	/** U0, the link is active */
+	UDC_SS_LINK_U0,
+	/** U1 */
+	UDC_SS_LINK_U1,
+	/** U2 */
+	UDC_SS_LINK_U2,
+};
+
+/**
+ * @brief How the controller answers the host's requests to enter U1 or U2
+ */
+enum udc_ss_link_policy {
+	/** The controller decides, for example from pending transfers */
+	UDC_SS_LINK_POLICY_AUTO,
+	/** Always accept */
+	UDC_SS_LINK_POLICY_ACCEPT,
+	/** Always reject, unless the host has sent Force_LinkPM_Accept */
+	UDC_SS_LINK_POLICY_REJECT,
 };
 
 /**
@@ -257,6 +288,9 @@ struct udc_api {
 			   const uint8_t addr);
 	int (*test_mode)(const struct device *dev,
 			 const uint8_t mode, const bool dryrun);
+	int (*ss_link_policy)(const struct device *dev, const enum udc_ss_link_policy u1,
+			      const enum udc_ss_link_policy u2);
+	int (*ss_link_request)(const struct device *dev, const enum udc_ss_link_state state);
 	int (*enable)(const struct device *dev);
 	int (*disable)(const struct device *dev);
 	int (*init)(const struct device *dev);
@@ -500,6 +534,81 @@ static inline int udc_test_mode(const struct device *dev,
 		ret = -EPERM;
 	} else if (api->test_mode != NULL) {
 		ret = api->test_mode(dev, mode, dryrun);
+	} else {
+		ret = -ENOTSUP;
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
+ * @brief Set how the controller answers requests to enter U1 and U2.
+ *
+ * The policy applies to the host's requests for U1 and U2 at SuperSpeed
+ * (LGO_U1 and LGO_U2) and is kept across bus resets. It can be set before
+ * the controller is enabled.
+ *
+ * @param[in] dev  Pointer to device struct of the driver instance
+ * @param[in] u1   Policy for U1
+ * @param[in] u2   Policy for U2
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EINVAL invalid policy
+ * @retval -ENOTSUP the controller does not support SuperSpeed link policies
+ */
+static inline int udc_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+				     const enum udc_ss_link_policy u2)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (u1 > UDC_SS_LINK_POLICY_REJECT || u2 > UDC_SS_LINK_POLICY_REJECT) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (api->ss_link_policy != NULL) {
+		ret = api->ss_link_policy(dev, u1, u2);
+	} else {
+		ret = -ENOTSUP;
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
+ * @brief Request a SuperSpeed link power state.
+ *
+ * Asks the link to enter U1 or U2 (from U0), or to go back to U0 (from U1
+ * or U2). The caller must make sure the host has allowed the device to
+ * initiate U1 or U2 entry (USB 3.2, 9.4.9). The host may refuse U1 or U2;
+ * changes of the link state are reported with UDC_EVT_SS_LINK_STATE.
+ *
+ * @param[in] dev    Pointer to device struct of the driver instance
+ * @param[in] state  Requested state
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EPERM controller is not enabled or not connected at SuperSpeed
+ * @retval -EBUSY the link is not in a state the request can start from
+ * @retval -EINVAL invalid state
+ * @retval -ENOTSUP the controller does not support the request
+ */
+static inline int udc_ss_link_request(const struct device *dev, const enum udc_ss_link_state state)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (state > UDC_SS_LINK_U2) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else if (api->ss_link_request != NULL) {
+		ret = api->ss_link_request(dev, state);
 	} else {
 		ret = -ENOTSUP;
 	}
