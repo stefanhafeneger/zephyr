@@ -76,9 +76,14 @@
  * away (untested: this kit is powered from VBUS).
  *
  * At SuperSpeed, isochronous timestamp packets are reported as SOF.
+ * The host's request for U3 is always accepted, and the link reaching
+ * U3 and coming back to U0 are reported as suspend and resume (the boot
+ * firmware does the same). U1 and U2 are left to the controller
+ * (automatic accept); the boot firmware's U1/U2 handling and PHY
+ * workarounds are not done, as the Mac never used U1 or U2.
  *
- * Not yet supported: remote wakeup, test modes; at SuperSpeed, U1/U2
- * and function suspend.
+ * Not yet supported: remote wakeup, test modes; at SuperSpeed, function
+ * suspend.
  */
 
 #include "udc_common.h"
@@ -181,6 +186,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LNK_INTR                 0x3004U
 #define LNK_INTR_MASK            0x3008U
 #define LNK_STATE_CHG            BIT(0)
+#define LNK_LGO_U3               BIT(7) /* host asks for U3 (suspend) */
 #define LNK_CONNECT              BIT(15)
 #define LNK_DISCONNECT           BIT(16)
 #define LNK_RESET                BIT(17)
@@ -193,6 +199,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LNK_PHY_TX_TRIM          0x303CU
 #define TX_TRIM_SDK              0x0B569011U /* SDK: 900 mV amplitude, de-emphasis 17 */
 #define LNK_DEVICE_POWER_CONTROL 0x3050U
+#define PWR_TX_LAU               BIT(7) /* accept the requested power state */
 #define PWR_AUTO_U1              BIT(26)
 #define PWR_AUTO_U2              BIT(27)
 #define LNK_LTSSM_STATE          0x3054U
@@ -200,6 +207,8 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LTSSM_OVERRIDE_EN        BIT(12) /* with value 0: SS.Disabled */
 #define LTSSM_POLLING_LFPS       0x08U
 #define LTSSM_POLLING_RXEQ       0x09U
+#define LTSSM_U0                 0x10U
+#define LTSSM_U3                 0x13U
 #define LNK_COMPLIANCE_PATTERN_8 0x3158U
 #define CP8_LFPS                 BIT(11)
 /* Not in the TRM: the USB 3.0 PHY's register port (see the top) */
@@ -329,6 +338,8 @@ struct udc_fx3_data {
 	bool lmp_cap;
 	bool lmp_cfg;
 	uint8_t ltssm;
+	/* The link went to U3 and has not come back to U0 */
+	bool ss_suspended;
 	/* LNK_PHY_MPLL_STATUS before the USB 3.0 setup changed it */
 	uint32_t mpll_reset;
 	/* USB 3.0 failures since the last USB 3.0 connection */
@@ -1109,7 +1120,22 @@ static uint32_t udc_fx3_lnk_isr(const struct device *dev)
 			priv->lmp_cap = false;
 			priv->lmp_cfg = false;
 		}
+		/*
+		 * U3 is suspend; back in U0 (through Recovery) is resume, as
+		 * the boot firmware reports them.
+		 */
+		if (st == LTSSM_U3) {
+			priv->ss_suspended = true;
+			evt |= EVT_SUSPEND;
+		} else if ((st == LTSSM_U0) && priv->ss_suspended) {
+			priv->ss_suspended = false;
+			evt |= EVT_RESUME;
+		}
 		priv->ltssm = st;
+	}
+	if ((li & LNK_LGO_U3) != 0U) {
+		/* Always accept suspend (boot firmware). */
+		uib_set(dev, LNK_DEVICE_POWER_CONTROL, PWR_TX_LAU);
 	}
 	if ((li & LNK_CONNECT) != 0U) {
 		if ((uib_rd(dev, OTG_CTRL) & OTG_DEV_ENABLE) != 0U) {
@@ -1576,6 +1602,7 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	priv->lmp_cap = false;
 	priv->lmp_cfg = false;
 	priv->ltssm = 0U;
+	priv->ss_suspended = false;
 
 	/* The LTSSM is held in SS.Disabled while the PHY comes up. */
 	key = irq_lock();
@@ -1592,7 +1619,8 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_ON);
 	k_busy_wait(100);
 	uib_clock_set(UIB_CLK_SRC_USB3_PHY, usb2 ? UIB_CLK_SRC_USB2_PHY : UIB_CLK_SRC_USB3_PHY);
-	uib_wr(dev, LNK_INTR_MASK, LNK_STATE_CHG | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
+	uib_wr(dev, LNK_INTR_MASK,
+	       LNK_STATE_CHG | LNK_LGO_U3 | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
 	uib_wr(dev, PROT_INTR_MASK,
 	       PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
 		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK |
