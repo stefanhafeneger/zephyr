@@ -69,11 +69,14 @@
  *
  * When the USB 3.0 link gives up with VBUS present, or the host's LMP
  * exchange times out, the driver turns the USB 3.0 PHY and link off and
- * connects at USB 2.0 (TRM 6.9.3; the boot firmware's triggers).
+ * connects at USB 2.0 (TRM 6.9.3; the boot firmware's triggers). Like
+ * the boot firmware it then tries USB 3.0 again at later USB 2.0 bus
+ * resets, with the USB 2.0 connection kept up meanwhile, until 5 tries
+ * in a row have failed; and it starts over with USB 3.0 when VBUS goes
+ * away (untested: this kit is powered from VBUS).
  *
  * Not yet supported: remote wakeup, test modes; at SuperSpeed,
- * isochronous endpoints, U1/U2 and function suspend, and trying
- * USB 3.0 again after falling back to USB 2.0.
+ * isochronous endpoints, U1/U2 and function suspend.
  */
 
 #include "udc_common.h"
@@ -267,6 +270,9 @@ enum {
 
 #define EVT_ALL GENMASK(7, 0)
 
+/* USB 3.0 failures in a row before staying at USB 2.0 */
+#define UDC_FX3_SS_TRIES 5U
+
 struct udc_fx3_config {
 	uintptr_t uib;
 	uintptr_t uibin;
@@ -321,6 +327,10 @@ struct udc_fx3_data {
 	uint8_t ltssm;
 	/* LNK_PHY_MPLL_STATUS before the USB 3.0 setup changed it */
 	uint32_t mpll_reset;
+	/* USB 3.0 failures since the last USB 3.0 connection */
+	uint8_t ss_fails;
+	/* Try USB 3.0 again at the next USB 2.0 bus reset */
+	bool ss_retry;
 	bool setup_acked;
 	/* The status stage of a SET_ADDRESS the controller did itself */
 	bool fake_status;
@@ -902,10 +912,13 @@ static void udc_fx3_handle_reset(const struct device *dev)
 }
 
 static void udc_fx3_fallback(const struct device *dev);
+static void udc_fx3_back_to_ss(const struct device *dev);
+static void udc_fx3_ss_enable(const struct device *dev);
 
 static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 {
 	const struct device *dev = arg1;
+	const struct udc_fx3_config *config = dev->config;
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
 	ARG_UNUSED(arg2);
@@ -922,6 +935,16 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 				priv->vbus = vbus;
 				udc_submit_event(
 					dev, vbus ? UDC_EVT_VBUS_READY : UDC_EVT_VBUS_REMOVED, 0);
+			}
+			/*
+			 * Fell back to USB 2.0 and the cable is gone: the next
+			 * host may be a USB 3.0 one, so start over with USB 3.0.
+			 * Untested: the CYUSB3KIT-003 is powered from VBUS, so
+			 * there it never runs.
+			 */
+			if (!vbus && config->ss && udc_is_enabled(dev) &&
+			    ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) == 0U)) {
+				udc_fx3_back_to_ss(dev);
 			}
 		}
 		/*
@@ -941,6 +964,11 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 		    ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) != 0U)) {
 			udc_fx3_fallback(dev);
 		}
+		if (((evt & EVT_RESET) != 0U) && priv->ss_retry &&
+		    ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) == 0U)) {
+			priv->ss_retry = false;
+			udc_fx3_ss_enable(dev);
+		}
 		if ((evt & EVT_RESET) != 0U) {
 			udc_fx3_handle_reset(dev);
 		}
@@ -949,6 +977,16 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 			udc_fx3_report_reset(dev);
 		}
 		if ((evt & EVT_SETUP) != 0U) {
+			/*
+			 * Talking USB 2.0 after a USB 3.0 failure: try USB 3.0
+			 * again at the next bus reset, up to UDC_FX3_SS_TRIES
+			 * failures in a row (the boot firmware allows 5).
+			 */
+			if (config->ss && (priv->ss_fails > 0U) &&
+			    (priv->ss_fails < UDC_FX3_SS_TRIES) &&
+			    ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) == 0U)) {
+				priv->ss_retry = true;
+			}
 			udc_fx3_report_reset(dev);
 			udc_fx3_handle_setup(dev);
 		}
@@ -1070,6 +1108,15 @@ static uint32_t udc_fx3_lnk_isr(const struct device *dev)
 		priv->ltssm = st;
 	}
 	if ((li & LNK_CONNECT) != 0U) {
+		if ((uib_rd(dev, OTG_CTRL) & OTG_DEV_ENABLE) != 0U) {
+			/* A retry got through: USB 2.0 off (boot firmware). */
+			uib_set(dev, DEV_PWR_CS, DEV_PWR_DISCON);
+			uib_clr(dev, OTG_CTRL, OTG_DEV_ENABLE);
+			uib_wr(dev, DEV_CTL_INTR, UINT32_MAX);
+			uib_clr(dev, UIB_INTR_MASK, UIB_INTR_DEV_CTL);
+			uib_clock_set(UIB_CLK_SRC_USB3_PHY, UIB_CLK_SRC_USB3_PHY);
+		}
+		priv->ss_fails = 0U;
 		uib_wr(dev, LNK_PHY_TX_TRIM, TX_TRIM_SDK);
 		(void)udc_fx3_ss_phy_write(dev, 0x1006, 0x0180);
 		(void)udc_fx3_ss_phy_write(dev, 0x1024, 0x0080);
@@ -1497,6 +1544,8 @@ static void udc_fx3_ss_enable(const struct device *dev)
 		{0x30C4U, 0x4E2U},  {0x3078U, 0x7DU},   {0x30E8U, 0x00FFFFFFU},
 	};
 	struct udc_fx3_data *priv = udc_get_private(dev);
+	/* On a retry the USB 2.0 connection stays up meanwhile. */
+	bool usb2 = (uib_rd(dev, OTG_CTRL) & OTG_DEV_ENABLE) != 0U;
 	unsigned int key;
 	int err;
 
@@ -1529,12 +1578,13 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	uib_clr(dev, LNK_LTSSM_STATE, LTSSM_OVERRIDE_EN);
 	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_ON);
 	k_busy_wait(100);
-	uib_clock_set(UIB_CLK_SRC_USB3_PHY, UIB_CLK_SRC_USB3_PHY);
+	uib_clock_set(UIB_CLK_SRC_USB3_PHY, usb2 ? UIB_CLK_SRC_USB2_PHY : UIB_CLK_SRC_USB3_PHY);
 	uib_wr(dev, LNK_INTR_MASK, LNK_STATE_CHG | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
 	uib_wr(dev, PROT_INTR_MASK,
 	       PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
 		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK);
-	uib_wr(dev, UIB_INTR_MASK, UIB_INTR_LNK | UIB_INTR_PROT);
+	uib_wr(dev, UIB_INTR_MASK,
+	       (usb2 ? uib_rd(dev, UIB_INTR_MASK) : 0U) | UIB_INTR_LNK | UIB_INTR_PROT);
 	irq_unlock(key);
 
 	if (err != 0) {
@@ -1576,6 +1626,27 @@ static void udc_fx3_fallback(const struct device *dev)
 	struct udc_fx3_data *priv = udc_get_private(dev);
 	unsigned int key;
 
+	priv->ss_fails++;
+	if ((uib_rd(dev, OTG_CTRL) & OTG_DEV_ENABLE) != 0U) {
+		/* A retry failed: only USB 3.0 off, USB 2.0 stays connected. */
+		key = irq_lock();
+		uib_wr(dev, LNK_LTSSM_STATE, LTSSM_OVERRIDE_EN);
+		uib_clr(dev, OTG_CTRL, OTG_SSDEV_ENABLE | OTG_SSEPM_ENABLE);
+		k_busy_wait(2);
+		uib_clr(dev, UIB_INTR_MASK, UIB_INTR_LNK | UIB_INTR_PROT);
+		uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_OFF);
+		uib_wr(dev, LNK_PHY_MPLL_STATUS, priv->mpll_reset);
+		uib_wr(dev, LNK_INTR_MASK, 0U);
+		uib_wr(dev, LNK_INTR, UINT32_MAX);
+		uib_wr(dev, PROT_INTR_MASK, 0U);
+		uib_wr(dev, PROT_INTR, UINT32_MAX);
+		uib_clock_set(UIB_CLK_SRC_BUS, UIB_CLK_SRC_USB2_PHY);
+		priv->speed_ss = false;
+		irq_unlock(key);
+		LOG_INF("USB 3.0 retry %u failed", priv->ss_fails - 1U);
+		return;
+	}
+
 	(void)udc_fx3_ss_phy_write(dev, 0x1005, 0x0000);
 
 	key = irq_lock();
@@ -1612,11 +1683,39 @@ static void udc_fx3_fallback(const struct device *dev)
 	LOG_INF("USB 3.0 link failed, connected at USB 2.0");
 }
 
+/* After a fallback: USB 2.0 off, then the USB 3.0 setup again. */
+static void udc_fx3_back_to_ss(const struct device *dev)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	unsigned int key = irq_lock();
+
+	uib_set(dev, DEV_PWR_CS, DEV_PWR_DISCON);
+	uib_wr(dev, UIB_INTR_MASK, 0U);
+	uib_wr(dev, DEV_CTL_INTR_MASK, 0U);
+	uib_wr(dev, DEV_CTL_INTR, UINT32_MAX);
+	uib_clr(dev, DEV_EPI_CS(0), EP_VALID);
+	uib_clr(dev, DEV_EPO_CS(0), EP_VALID);
+	uib_wr(dev, OTG_CTRL, 0U);
+	uib_clock_set(UIB_CLK_SRC_BUS, UIB_CLK_SRC_BUS);
+	irq_unlock(key);
+
+	udc_fx3_sck_reset(dev, USB_CONTROL_EP_IN);
+	udc_fx3_sck_reset(dev, USB_CONTROL_EP_OUT);
+	priv->ss_fails = 0U;
+	priv->ss_retry = false;
+	udc_fx3_ss_enable(dev);
+	LOG_INF("VBUS removed, USB 3.0 again");
+}
+
 static int udc_fx3_enable(const struct device *dev)
 {
 	const struct udc_fx3_config *config = dev->config;
 
 	if (config->ss) {
+		struct udc_fx3_data *priv = udc_get_private(dev);
+
+		priv->ss_fails = 0U;
+		priv->ss_retry = false;
 		udc_fx3_ss_enable(dev);
 		LOG_DBG("Enable device %p (SuperSpeed)", dev);
 		return 0;
