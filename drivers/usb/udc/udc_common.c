@@ -283,9 +283,11 @@ static bool ep_check_config(const struct device *dev,
 
 /*
  * SuperSpeed burst and isochronous Mult, from the companion descriptor
- * (USB 3.0, 9.6.7). Bits 12:11 of wMaxPacketSize are not used, Mult is for
- * isochronous endpoints only, and a burst of more than one packet needs
- * 1024-byte packets.
+ * (USB 3.2, 9.6.7, Table 9-28). Bits 12:11 of wMaxPacketSize are not used,
+ * a burst of more than one packet needs 1024-byte packets, and Mult is for
+ * isochronous endpoints with a burst of more than one packet only. An
+ * interrupt endpoint moves up to three packets per service interval
+ * (USB 3.2, 4.4.7.2).
  */
 static bool ep_check_ss(const struct udc_ep_config *const cfg, const uint8_t attributes,
 			const uint16_t mps, const uint8_t burst, const uint8_t mult)
@@ -302,8 +304,12 @@ static bool ep_check_ss(const struct udc_ep_config *const cfg, const uint8_t att
 		return false;
 	}
 
-	if (mult != 0U &&
-	    (ep_attrib_get_transfer(attributes) != USB_EP_TYPE_ISO || !cfg->caps.high_bandwidth)) {
+	if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_INTERRUPT && burst > 2U) {
+		return false;
+	}
+
+	if (mult != 0U && (ep_attrib_get_transfer(attributes) != USB_EP_TYPE_ISO ||
+			   !cfg->caps.high_bandwidth || burst == 0U)) {
 		return false;
 	}
 
