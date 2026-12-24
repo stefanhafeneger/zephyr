@@ -1397,20 +1397,18 @@ static void udc_fx3_ss_seq_reset(const struct device *dev, uint8_t ep)
 /*
  * The protocol layer's half of a SuperSpeed endpoint (TRM 10.16.11-12,
  * and the SDK's CyU3PSetEpConfig for the encodings): valid, its type,
- * the packets per burst and, for isochronous, per service interval.
- * The stack passes a periodic endpoint's burst in the bits that carry
- * additional transactions at high speed; bulk bursts one packet.
+ * the packets per burst (minus one) and, for isochronous, the packets
+ * per service interval (burst times Mult, up to 48).
  */
 static void udc_fx3_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg,
 				 uint32_t ss_type)
 {
 	uint8_t idx = USB_EP_GET_IDX(cfg->addr);
-	uint32_t burst = (ss_type == 2U) ? 1U : 1U + USB_MPS_ADDITIONAL_TRANSACTIONS(cfg->mps);
 	uint32_t cs2 =
-		FIELD_PREP(SSEP_CS2_TYPE, ss_type) | FIELD_PREP(SSEP_CS2_MAXBURST, burst - 1U);
+		FIELD_PREP(SSEP_CS2_TYPE, ss_type) | FIELD_PREP(SSEP_CS2_MAXBURST, cfg->ss_burst);
 
 	if (ss_type == 0U) {
-		cs2 |= FIELD_PREP(SSEP_CS2_ISOINPKS, burst);
+		cs2 |= FIELD_PREP(SSEP_CS2_ISOINPKS, (cfg->ss_burst + 1U) * (cfg->ss_mult + 1U));
 	}
 
 	if (USB_EP_DIR_IS_IN(cfg->addr)) {
@@ -1440,8 +1438,8 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 	case USB_EP_TYPE_ISO:
 		type = 1U;
 		ss_type = 0U;
-		/* At SuperSpeed the extra packets are a burst (see above). */
-		isoinpks = priv->speed_ss ? 1U : 1U + extra;
+		/* At SuperSpeed, bursts per interval as the SDK sets it. */
+		isoinpks = priv->speed_ss ? 1U + cfg->ss_mult : 1U + extra;
 		if ((extra != 0U) && (idx != 3U) && (idx != 7U)) {
 			return -ENOTSUP;
 		}
@@ -1453,7 +1451,7 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 	case USB_EP_TYPE_INTERRUPT:
 		type = 3U;
 		ss_type = 1U;
-		if ((extra != 0U) && !priv->speed_ss) {
+		if (extra != 0U) {
 			return -ENOTSUP;
 		}
 		break;
@@ -1998,9 +1996,16 @@ static int udc_fx3_driver_preinit(const struct device *dev)
 			in->caps.interrupt = 1;
 			in->caps.iso = 1;
 			in->caps.mps = config->hs ? 1024U : 64U;
-			/* Up to 3 packets per microframe on EP3 and EP7 only. */
+			/*
+			 * Up to 3 packets per microframe, and at SuperSpeed
+			 * isochronous Mult, on EP3 and EP7 only (TRM 10.11.6,
+			 * the SDK's CyU3PSetEpConfig). Bursts of up to 16
+			 * packets on all endpoints (MAXBURST, TRM 10.16.12).
+			 */
 			out->caps.high_bandwidth = config->hs && ((i == 3) || (i == 7));
 			in->caps.high_bandwidth = config->hs && ((i == 3) || (i == 7));
+			out->caps.ss_max_burst = config->ss ? 16U : 0U;
+			in->caps.ss_max_burst = config->ss ? 16U : 0U;
 		}
 		out->addr = USB_EP_DIR_OUT | i;
 		in->addr = USB_EP_DIR_IN | i;
