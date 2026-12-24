@@ -32,6 +32,14 @@
 extern "C" {
 #endif
 
+/**
+ * GPIF_CONFIG.PP_MODE for fx3_gpif_config::config: P-Port mode, in which an
+ * external processor reaches the P-Port registers over the interface
+ * (accesses with address bit A7 set) and sets up its own transfers (TRM
+ * 7.4.6.1, 7.4.7.3). Needs an address of at least 8 bits. Untested.
+ */
+#define FX3_GPIF_CONFIG_PP_MODE BIT(30)
+
 /** Number of states the waveform memory holds. */
 #define FX3_GPIF_MAX_STATES    256
 /** Number of distinct exit functions (GPIF_FUNCTION registers). */
@@ -282,6 +290,32 @@ int fx3_gpif_wait_state(const struct device *dev, uint8_t state, k_timeout_t tim
  */
 int fx3_gpif_set_callback(const struct device *dev, uint32_t events, fx3_gpif_callback_t cb,
 			  void *user_data);
+
+/**
+ * @name PIB_INTR sources besides the GPIF's own (TRM 10.6.2)
+ * @{
+ */
+#define FX3_GPIF_PIB_INTR_RD_MB_EMPTY BIT(0) /**< the processor has read the read mailbox */
+#define FX3_GPIF_PIB_INTR_WR_MB_FULL  BIT(1) /**< the processor has written the write mailbox */
+/** @} */
+
+/**
+ * Called in interrupt context with the FX3_GPIF_PIB_INTR_* bits that are
+ * set and enabled. The handler clears the ones it handled in PIB_INTR
+ * (write 1 to clear).
+ */
+typedef void (*fx3_gpif_pib_handler_t)(const struct device *dev, uint32_t intr, void *user_data);
+
+/**
+ * Handle the PIB interrupt sources in @p mask (FX3_GPIF_PIB_INTR_*), which
+ * share the GPIF's interrupt, for a driver of the same block such as the
+ * P-Port mailbox. Replaces any earlier handler; a zero @p mask disables
+ * them.
+ *
+ * @retval -EINVAL @p mask has other bits, or a mask without a handler
+ */
+int fx3_gpif_set_pib_handler(const struct device *dev, uint32_t mask,
+			     fx3_gpif_pib_handler_t handler, void *user_data);
 
 /** Set or clear FX3_GPIF_LAMBDA_CPU. */
 void fx3_gpif_set_cpu_lambda(const struct device *dev, bool value);

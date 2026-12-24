@@ -128,6 +128,10 @@ struct fx3_gpif_data {
 	bool loaded;
 	fx3_gpif_callback_t cb;
 	void *user_data;
+	/* Other PIB_INTR sources and their handler (fx3_gpif_set_pib_handler) */
+	uint32_t pib_mask;
+	fx3_gpif_pib_handler_t pib_handler;
+	void *pib_user_data;
 };
 
 static inline uintptr_t gpif_reg(const struct device *dev, uint32_t off)
@@ -406,7 +410,29 @@ int fx3_gpif_set_callback(const struct device *dev, uint32_t events, fx3_gpif_ca
 	/* Drop requests from before: only new events are reported. */
 	sys_write32(GPIF_EVENTS, gpif_reg(dev, GPIF_INTR));
 	sys_write32(mask, gpif_reg(dev, GPIF_INTR_MASK));
-	sys_write32(cb != NULL ? (PIB_INTR_GPIF | PIB_INTR_GPIF_ERR) : 0U,
+	sys_write32((cb != NULL ? (PIB_INTR_GPIF | PIB_INTR_GPIF_ERR) : 0U) | data->pib_mask,
+		    PIB_INTR_MASK(cfg->base));
+	irq_unlock(key);
+	return 0;
+}
+
+int fx3_gpif_set_pib_handler(const struct device *dev, uint32_t mask,
+			     fx3_gpif_pib_handler_t handler, void *user_data)
+{
+	const struct fx3_gpif_dev_config *cfg = dev->config;
+	struct fx3_gpif_data *data = dev->data;
+	const uint32_t other = FX3_GPIF_PIB_INTR_RD_MB_EMPTY | FX3_GPIF_PIB_INTR_WR_MB_FULL;
+
+	if ((mask & ~other) != 0U || (mask != 0U && handler == NULL)) {
+		return -EINVAL;
+	}
+
+	unsigned int key = irq_lock();
+
+	data->pib_mask = mask;
+	data->pib_handler = handler;
+	data->pib_user_data = user_data;
+	sys_write32((sys_read32(PIB_INTR_MASK(cfg->base)) & ~other) | mask,
 		    PIB_INTR_MASK(cfg->base));
 	irq_unlock(key);
 	return 0;
@@ -435,6 +461,9 @@ static void fx3_gpif_isr(const struct device *dev)
 			FIELD_GET(STATUS_INTR_STATE, sys_read32(gpif_reg(dev, GPIF_STATUS)));
 
 		data->cb(dev, ev, state, err, data->user_data);
+	}
+	if ((pib & data->pib_mask) != 0U && data->pib_handler != NULL) {
+		data->pib_handler(dev, pib & data->pib_mask, data->pib_user_data);
 	}
 }
 
