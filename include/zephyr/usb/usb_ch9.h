@@ -258,6 +258,10 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_SFS_REMOTE_WAKEUP		0x01
 /** Test mode feature selector. */
 #define USB_SFS_TEST_MODE		0x02
+/** U1 enable feature selector (USB 3.2, Table 9-7). */
+#define USB_SFS_U1_ENABLE		0x30
+/** U2 enable feature selector (USB 3.2, Table 9-7). */
+#define USB_SFS_U2_ENABLE		0x31
 /** @} */
 
 /**
@@ -284,6 +288,10 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_GET_STATUS_SELF_POWERED	BIT(0)
 /** Remote wakeup status bit. */
 #define USB_GET_STATUS_REMOTE_WAKEUP	BIT(1)
+/** U1 enable status bit (USB 3.2, Figure 9-4). */
+#define USB_GET_STATUS_U1_ENABLE	BIT(2)
+/** U2 enable status bit (USB 3.2, Figure 9-4). */
+#define USB_GET_STATUS_U2_ENABLE	BIT(3)
 /** @} */
 
 /**

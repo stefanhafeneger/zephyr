@@ -268,6 +268,10 @@ struct usbd_status {
 	unsigned int rwup : 1;
 	/** USB device is self-powered */
 	unsigned int self_powered : 1;
+	/** The host enabled the device to initiate U1 entry (SuperSpeed) */
+	unsigned int u1_enable : 1;
+	/** The host enabled the device to initiate U2 entry (SuperSpeed) */
+	unsigned int u2_enable : 1;
 	/** USB device speed */
 	enum usbd_speed speed : 2;
 };

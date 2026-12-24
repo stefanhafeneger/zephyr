@@ -195,6 +195,31 @@ static void sreq_feature_halt_notify(struct usbd_context *const uds_ctx,
 	}
 }
 
+/*
+ * U1_ENABLE and U2_ENABLE allow the device to initiate U1 and U2 entry. They
+ * are defined for SuperSpeed devices in the Configured state only
+ * (USB 3.2, 9.4.1 and 9.4.9).
+ */
+static int sreq_feature_ux(struct usbd_context *const uds_ctx, const bool set)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+
+	if (uds_ctx->status.speed != USBD_SPEED_SS || !usbd_state_is_configured(uds_ctx)) {
+		return -ENOTSUP;
+	}
+
+	if (setup->wValue == USB_SFS_U1_ENABLE) {
+		uds_ctx->status.u1_enable = set;
+	} else {
+		uds_ctx->status.u2_enable = set;
+	}
+
+	LOG_DBG("%s feature U%u enable", set ? "Set" : "Clear",
+		setup->wValue == USB_SFS_U1_ENABLE ? 1U : 2U);
+
+	return 0;
+}
+
 static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 {
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
@@ -224,6 +249,10 @@ static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 		if (setup->wValue == USB_SFS_REMOTE_WAKEUP) {
 			LOG_DBG("Clear feature remote wakeup");
 			uds_ctx->status.rwup = false;
+		}
+
+		if (setup->wValue == USB_SFS_U1_ENABLE || setup->wValue == USB_SFS_U2_ENABLE) {
+			ret = sreq_feature_ux(uds_ctx, false);
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
@@ -305,6 +334,10 @@ static int sreq_set_feature(struct usbd_context *const uds_ctx)
 		if (setup->wValue == USB_SFS_REMOTE_WAKEUP) {
 			LOG_DBG("Set feature remote wakeup");
 			uds_ctx->status.rwup = true;
+		}
+
+		if (setup->wValue == USB_SFS_U1_ENABLE || setup->wValue == USB_SFS_U2_ENABLE) {
+			ret = sreq_feature_ux(uds_ctx, true);
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
@@ -413,6 +446,8 @@ static struct net_buf *sreq_get_status(struct usbd_context *const uds_ctx)
 			   USB_GET_STATUS_REMOTE_WAKEUP : 0;
 		response |= uds_ctx->status.self_powered ?
 			    USB_GET_STATUS_SELF_POWERED : 0;
+		response |= uds_ctx->status.u1_enable ? USB_GET_STATUS_U1_ENABLE : 0;
+		response |= uds_ctx->status.u2_enable ? USB_GET_STATUS_U2_ENABLE : 0;
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
 		response = usbd_ep_is_halted(uds_ctx, ep) ? BIT(0) : 0;
