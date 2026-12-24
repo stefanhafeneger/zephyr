@@ -11,20 +11,22 @@ config USBD_LOOPBACK_CLASS
 if USBD_LOOPBACK_CLASS
 
 config USBD_LOOPBACK_HS_INT_IN_EP_TPL
-	int "High speed interrupt IN TPL" if USBD_MAX_SPEED_HIGH
+	int "High speed interrupt IN TPL" if !USBD_MAX_SPEED_FULL
 	range 64 3072
 	default 64
 	help
-	  Interrupt IN endpoints TPL in high speed configuration.
+	  Interrupt IN endpoints TPL in high speed and SuperSpeed
+	  configurations.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 64.
 
 config USBD_LOOPBACK_HS_INT_OUT_EP_TPL
-	int "High speed interrupt OUT TPL" if USBD_MAX_SPEED_HIGH
+	int "High speed interrupt OUT TPL" if !USBD_MAX_SPEED_FULL
 	range 64 3072
 	default 64
 	help
-	  Interrupt OUT endpoints TPL in high speed configuration.
+	  Interrupt OUT endpoints TPL in high speed and SuperSpeed
+	  configurations.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 64.
 
@@ -37,20 +39,22 @@ config USBD_LOOPBACK_ENABLE_ISO
 	  isochronous transfer handling.
 
 config USBD_LOOPBACK_HS_ISO_IN_EP_TPL
-	int "High speed isochronous IN TPL" if USBD_MAX_SPEED_HIGH && USBD_LOOPBACK_ENABLE_ISO
+	int "High speed isochronous IN TPL" if !USBD_MAX_SPEED_FULL && USBD_LOOPBACK_ENABLE_ISO
 	range 256 3072
 	default 256
 	help
-	  Isochronous IN endpoints TPL in high speed configuration.
+	  Isochronous IN endpoints TPL in high speed and SuperSpeed
+	  configurations.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 256.
 
 config USBD_LOOPBACK_HS_ISO_OUT_EP_TPL
-	int "High speed isochronous OUT TPL" if USBD_MAX_SPEED_HIGH && USBD_LOOPBACK_ENABLE_ISO
+	int "High speed isochronous OUT TPL" if !USBD_MAX_SPEED_FULL && USBD_LOOPBACK_ENABLE_ISO
 	range 256 3072
 	default 256
 	help
-	  Isochronous OUT endpoints TPL in high speed configuration.
+	  Isochronous OUT endpoints TPL in high speed and SuperSpeed
+	  configurations.
 	  Larger values require UDC buffer pool adjustment. TPL in full speed
 	  configuration is always 256.
 

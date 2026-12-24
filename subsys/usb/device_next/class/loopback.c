@@ -55,6 +55,13 @@ LOG_MODULE_REGISTER(usb_loopback, CONFIG_USBD_LOOPBACK_LOG_LEVEL);
 #define LB_HS_ISO_OUT_EP_INTERVAL						\
 	(USB_MPS_ADDITIONAL_TRANSACTIONS(LB_HS_ISO_OUT_EP_MPS) != 0 ? 125 : 500)
 
+/*
+ * At SuperSpeed a periodic endpoint has the high-speed bytes per interval:
+ * packets of up to 1024 bytes, and a burst for the rest.
+ */
+#define LB_SS_EP_MPS(tpl)		MIN((tpl), 1024U)
+#define LB_SS_EP_BURST(tpl)		(DIV_ROUND_UP((tpl), 1024U) - 1U)
+
 #define LB_HS_INT_EP_TPL_MAX		MAX(LB_HS_INT_IN_EP_TPL, LB_HS_INT_OUT_EP_TPL)
 #define LB_HS_ISO_EP_TPL_MAX		MAX(LB_HS_ISO_IN_EP_TPL, LB_HS_ISO_OUT_EP_TPL)
 /* Internal buffer for intermediate test data */
@@ -90,6 +97,18 @@ struct loopback_desc {
 	struct usb_ep_descriptor if0_1_iso_out_ep;
 	struct usb_ep_descriptor if0_1_hs_iso_in_ep;
 	struct usb_ep_descriptor if0_1_hs_iso_out_ep;
+	struct usb_ep_descriptor if0_1_ss_out_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_out_comp;
+	struct usb_ep_descriptor if0_1_ss_in_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_in_comp;
+	struct usb_ep_descriptor if0_1_ss_int_out_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_int_out_comp;
+	struct usb_ep_descriptor if0_1_ss_int_in_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_int_in_comp;
+	struct usb_ep_descriptor if0_1_ss_iso_in_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_iso_in_comp;
+	struct usb_ep_descriptor if0_1_ss_iso_out_ep;
+	struct usb_ss_ep_companion_descriptor if0_1_ss_iso_out_comp;
 	struct usb_desc_header nil_desc;
 };
 
@@ -97,6 +116,7 @@ struct lb_data {
 	struct loopback_desc *const desc;
 	const struct usb_desc_header *const *const fs_desc;
 	const struct usb_desc_header *const *const hs_desc;
+	const struct usb_desc_header *const *const ss_desc;
 	atomic_t state;
 };
 
@@ -105,6 +125,10 @@ static uint8_t lb_get_bulk_out(struct usbd_class_data *const c_data)
 	struct lb_data *data = usbd_class_get_private(c_data);
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_out_ep.bEndpointAddress;
+	}
 
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_out_ep.bEndpointAddress;
@@ -119,6 +143,10 @@ static uint8_t lb_get_bulk_in(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_in_ep.bEndpointAddress;
+	}
+
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_in_ep.bEndpointAddress;
 	}
@@ -131,6 +159,10 @@ static uint8_t lb_get_int_out(struct usbd_class_data *const c_data)
 	struct lb_data *data = usbd_class_get_private(c_data);
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_int_out_ep.bEndpointAddress;
+	}
 
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_int_out_ep.bEndpointAddress;
@@ -145,6 +177,10 @@ static uint8_t lb_get_int_in(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_int_in_ep.bEndpointAddress;
+	}
+
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_int_in_ep.bEndpointAddress;
 	}
@@ -158,6 +194,10 @@ static uint16_t lb_get_int_in_tpl(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 	uint16_t mps;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return sys_le16_to_cpu(desc->if0_1_ss_int_in_comp.wBytesPerInterval);
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -176,6 +216,10 @@ static uint16_t lb_get_int_out_tpl(struct usbd_class_data *const c_data)
 	struct loopback_desc *desc = data->desc;
 	uint16_t mps;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return sys_le16_to_cpu(desc->if0_1_ss_int_out_comp.wBytesPerInterval);
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		mps = sys_le16_to_cpu(desc->if0_1_hs_int_out_ep.wMaxPacketSize);
@@ -192,6 +236,10 @@ static uint8_t lb_get_iso_out(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_iso_out_ep.bEndpointAddress;
+	}
+
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_iso_out_ep.bEndpointAddress;
 	}
@@ -204,6 +252,10 @@ static uint8_t lb_get_iso_in(struct usbd_class_data *const c_data)
 	struct lb_data *data = usbd_class_get_private(c_data);
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_1_ss_iso_in_ep.bEndpointAddress;
+	}
 
 	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_1_hs_iso_in_ep.bEndpointAddress;
@@ -218,6 +270,10 @@ static uint16_t lb_get_iso_in_tpl(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 	uint16_t mps;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return sys_le16_to_cpu(desc->if0_1_ss_iso_in_comp.wBytesPerInterval);
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -235,6 +291,10 @@ static uint16_t lb_get_iso_out_tpl(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct loopback_desc *desc = data->desc;
 	uint16_t mps;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return sys_le16_to_cpu(desc->if0_1_ss_iso_out_comp.wBytesPerInterval);
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -554,6 +614,10 @@ static const void *lb_get_desc(struct usbd_class_data *const c_data,
 {
 	struct lb_data *data = usbd_class_get_private(c_data);
 
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		return data->ss_desc;
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return data->hs_desc;
 	}
@@ -737,6 +801,109 @@ static struct loopback_desc lb_desc_##x = {					\
 		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_HS_ISO_OUT_EP_INTERVAL),	\
 	},									\
 										\
+	/* SuperSpeed endpoints, each followed by its companion */		\
+	.if0_1_ss_out_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x01,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),	\
+		.bInterval = 0x00,	\
+	},									\
+										\
+	.if0_1_ss_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(0),	\
+	},									\
+										\
+	.if0_1_ss_in_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x81,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),	\
+		.bInterval = 0x00,	\
+	},									\
+										\
+	.if0_1_ss_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(0),	\
+	},									\
+										\
+	.if0_1_ss_int_out_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x02,					\
+		.bmAttributes = USB_EP_TYPE_INTERRUPT,				\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_INT_OUT_EP_TPL)),	\
+		.bInterval = USB_HS_INT_EP_INTERVAL(LB_HS_INT_OUT_EP_INTERVAL),	\
+	},									\
+										\
+	.if0_1_ss_int_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_OUT_EP_TPL),				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_INT_OUT_EP_TPL),	\
+	},									\
+										\
+	.if0_1_ss_int_in_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x82,					\
+		.bmAttributes = USB_EP_TYPE_INTERRUPT,				\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_INT_IN_EP_TPL)),	\
+		.bInterval = USB_HS_INT_EP_INTERVAL(LB_HS_INT_IN_EP_INTERVAL),	\
+	},									\
+										\
+	.if0_1_ss_int_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_INT_IN_EP_TPL),				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_INT_IN_EP_TPL),	\
+	},									\
+										\
+	.if0_1_ss_iso_in_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x83,					\
+		.bmAttributes = USB_EP_TYPE_ISO,				\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_ISO_IN_EP_TPL)),	\
+		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_HS_ISO_IN_EP_INTERVAL),	\
+	},									\
+										\
+	.if0_1_ss_iso_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_ISO_IN_EP_TPL),				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_ISO_IN_EP_TPL),	\
+	},									\
+										\
+	.if0_1_ss_iso_out_ep = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x03,					\
+		.bmAttributes = USB_EP_TYPE_ISO,				\
+		.wMaxPacketSize = sys_cpu_to_le16(LB_SS_EP_MPS(LB_HS_ISO_OUT_EP_TPL)),	\
+		.bInterval = USB_HS_ISO_EP_INTERVAL(LB_HS_ISO_OUT_EP_INTERVAL),	\
+	},									\
+										\
+	.if0_1_ss_iso_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = LB_SS_EP_BURST(LB_HS_ISO_OUT_EP_TPL),				\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(LB_HS_ISO_OUT_EP_TPL),	\
+	},									\
+										\
 	/* Termination descriptor */						\
 	.nil_desc = {								\
 		.bLength = 0,							\
@@ -770,6 +937,26 @@ COND_CODE_1(CONFIG_USBD_LOOPBACK_ENABLE_ISO,					\
 	 (struct usb_desc_header *) &lb_desc_##x.if0_1_hs_iso_out_ep,),		\
 ())										\
 	(struct usb_desc_header *) &lb_desc_##x.nil_desc,			\
+};										\
+										\
+const static struct usb_desc_header *const lb_ss_desc_##x[] = {			\
+	(struct usb_desc_header *) &lb_desc_##x.if0,				\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1,				\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_in_ep,			\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_in_comp,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_out_ep,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_out_comp,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_int_in_ep,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_int_in_comp,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_int_out_ep,		\
+	(struct usb_desc_header *) &lb_desc_##x.if0_1_ss_int_out_comp,		\
+COND_CODE_1(CONFIG_USBD_LOOPBACK_ENABLE_ISO,					\
+	((struct usb_desc_header *) &lb_desc_##x.if0_1_ss_iso_in_ep,		\
+	 (struct usb_desc_header *) &lb_desc_##x.if0_1_ss_iso_in_comp,		\
+	 (struct usb_desc_header *) &lb_desc_##x.if0_1_ss_iso_out_ep,		\
+	 (struct usb_desc_header *) &lb_desc_##x.if0_1_ss_iso_out_comp,),	\
+())										\
+	(struct usb_desc_header *) &lb_desc_##x.nil_desc,			\
 };
 
 
@@ -778,6 +965,7 @@ COND_CODE_1(CONFIG_USBD_LOOPBACK_ENABLE_ISO,					\
 		.desc = &lb_desc_##x,						\
 		.fs_desc = lb_fs_desc_##x,					\
 		.hs_desc = lb_hs_desc_##x,					\
+		.ss_desc = lb_ss_desc_##x,					\
 	};									\
 										\
 	USBD_DEFINE_CLASS(loopback_##x, &lb_api, &lb_data_##x, &lb_vregs);
