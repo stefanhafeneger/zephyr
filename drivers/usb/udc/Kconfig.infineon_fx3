@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config UDC_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 USB device controller driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_UDC_ENABLED
+	select SOC_INFINEON_FX3_DMA
+	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+	select EVENTS
+	help
+	  USB 2.0 device controller driver for the Infineon EZ-USB FX3.
+
+if UDC_INFINEON_FX3
+
+config UDC_INFINEON_FX3_STACK_SIZE
+	int "UDC controller driver internal thread stack size"
+	default 1024
+	help
+	  Infineon EZ-USB FX3 device controller driver thread stack size.
+
+config UDC_INFINEON_FX3_DESCRIPTORS
+	int "DMA descriptors per data endpoint"
+	range 2 16
+	default 4
+	help
+	  Requests each data endpoint can have in the hardware at once. With
+	  more than one, the next is ready while the current one is on the
+	  bus, which isochronous endpoints need at high speed.
+
+config UDC_INFINEON_FX3_THREAD_PRIORITY
+	int "Infineon EZ-USB FX3 UDC driver thread priority"
+	default 8
+	help
+	  Infineon EZ-USB FX3 device controller driver thread priority.
+
+endif # UDC_INFINEON_FX3

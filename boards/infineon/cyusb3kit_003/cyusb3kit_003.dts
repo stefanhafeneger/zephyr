@@ -65,6 +65,11 @@
 	pinctrl-names = "default";
 };
 
+/* The FX3's USB connector (USB 2.0 device only for now). */
+&zephyr_udc0 {
+	status = "okay";
+};
+
 /* I2S on GPIO50-52 and MCLK on GPIO57 (kit connector J7); enable in an overlay. */
 &i2s0 {
 	pinctrl-0 = <&i2s0_default>;

@@ -221,6 +221,22 @@
 			status = "disabled";
 		};
 
+		/*
+		 * USB device controller: UIB registers and egress sockets at
+		 * 0xE0030000 (TRM 10.9-10.13, sockets at 0xE0038000), ingress
+		 * sockets at 0xE0048000 (UIBIN); VIC sources 8 USB_DMA, 9
+		 * USB_CORE and 21 GCTL_POWER for VBUS (TRM interrupt sources
+		 * table). 16 endpoints per direction (TRM 6.4).
+		 */
+		zephyr_udc0: usbd@e0030000 {
+			compatible = "infineon,fx3-udc";
+			reg = <0xe0030000 0x10000>, <0xe0040000 0x10000>;
+			interrupts = <8 0>, <9 0>, <21 0>;
+			num-bidir-endpoints = <16>;
+			maximum-speed = "high-speed";
+			status = "disabled";
+		};
+
 		/* LPP SPI: TRM 10.21 (0xE0000C00-0xE0000FFF), VIC source 17. */
 		spi0: spi@e0000c00 {
 			compatible = "infineon,fx3-spi";
