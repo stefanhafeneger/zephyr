@@ -75,8 +75,10 @@
  * in a row have failed; and it starts over with USB 3.0 when VBUS goes
  * away (untested: this kit is powered from VBUS).
  *
- * Not yet supported: remote wakeup, test modes; at SuperSpeed,
- * isochronous endpoints, U1/U2 and function suspend.
+ * At SuperSpeed, isochronous timestamp packets are reported as SOF.
+ *
+ * Not yet supported: remote wakeup, test modes; at SuperSpeed, U1/U2
+ * and function suspend.
  */
 
 #include "udc_common.h"
@@ -218,6 +220,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define PROT_LMP_PORT_CFG       BIT(3)
 #define PROT_TIMEOUT_PORT_CAP   BIT(4)
 #define PROT_TIMEOUT_PORT_CFG   BIT(5)
+#define PROT_ITP                BIT(8) /* isochronous timestamp packet */
 #define PROT_SUTOK              BIT(9)
 #define PROT_LMP_PORT_CAP_TIMER 0x3418U
 #define PROT_LMP_PORT_CFG_TIMER 0x341CU
@@ -236,7 +239,8 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define SSEP_STALL              BIT(2)
 #define SSEP_CS2_EP0            0x43U /* type control (SDK's value) */
 #define SSEP_CS2_TYPE           GENMASK(1, 0) /* 0 iso, 1 interrupt, 2 bulk */
-#define SSEP_CS2_MAXBURST       GENMASK(11, 8)
+#define SSEP_CS2_ISOINPKS       GENMASK(7, 2) /* packets per service interval */
+#define SSEP_CS2_MAXBURST       GENMASK(11, 8) /* packets per burst, minus one */
 #define PROT_SEQ_NUM            0x3440U
 #define SEQ_ENDPOINT            GENMASK(3, 0)
 #define SEQ_DIR_IN              BIT(4)
@@ -1172,6 +1176,10 @@ static uint32_t udc_fx3_prot_isr(const struct device *dev)
 		/* The host did not finish the LMP exchange (boot firmware). */
 		evt |= EVT_FALLBACK;
 	}
+	/* The SuperSpeed counterpart of SOF, every 125 us. */
+	if (IS_ENABLED(CONFIG_UDC_ENABLE_SOF) && ((pi & PROT_ITP) != 0U)) {
+		udc_submit_sof_event(dev);
+	}
 	if ((pi & PROT_SUTOK) != 0U) {
 		/* A new SETUP clears the protocol stall of the last one. */
 		uib_clr(dev, PROT_EPI_CS1(0), SSEP_STALL);
@@ -1351,15 +1359,23 @@ static void udc_fx3_ss_seq_reset(const struct device *dev, uint8_t ep)
 }
 
 /*
- * The protocol layer's half of a SuperSpeed endpoint (TRM 10.16.11-12):
- * valid, its type and one packet per burst. The stack gives no burst
- * size, and the companion descriptors it sends say one packet.
+ * The protocol layer's half of a SuperSpeed endpoint (TRM 10.16.11-12,
+ * and the SDK's CyU3PSetEpConfig for the encodings): valid, its type,
+ * the packets per burst and, for isochronous, per service interval.
+ * The stack passes a periodic endpoint's burst in the bits that carry
+ * additional transactions at high speed; bulk bursts one packet.
  */
 static void udc_fx3_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg,
 				 uint32_t ss_type)
 {
 	uint8_t idx = USB_EP_GET_IDX(cfg->addr);
-	uint32_t cs2 = FIELD_PREP(SSEP_CS2_TYPE, ss_type) | FIELD_PREP(SSEP_CS2_MAXBURST, 1U);
+	uint32_t burst = (ss_type == 2U) ? 1U : 1U + USB_MPS_ADDITIONAL_TRANSACTIONS(cfg->mps);
+	uint32_t cs2 =
+		FIELD_PREP(SSEP_CS2_TYPE, ss_type) | FIELD_PREP(SSEP_CS2_MAXBURST, burst - 1U);
+
+	if (ss_type == 0U) {
+		cs2 |= FIELD_PREP(SSEP_CS2_ISOINPKS, burst);
+	}
 
 	if (USB_EP_DIR_IS_IN(cfg->addr)) {
 		uib_wr(dev, PROT_EPI_CS2(idx), cs2);
@@ -1386,13 +1402,10 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 
 	switch (cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) {
 	case USB_EP_TYPE_ISO:
-		if (priv->speed_ss) {
-			/* Not done yet at SuperSpeed */
-			return -ENOTSUP;
-		}
 		type = 1U;
 		ss_type = 0U;
-		isoinpks = 1U + extra;
+		/* At SuperSpeed the extra packets are a burst (see above). */
+		isoinpks = priv->speed_ss ? 1U : 1U + extra;
 		if ((extra != 0U) && (idx != 3U) && (idx != 7U)) {
 			return -ENOTSUP;
 		}
@@ -1404,7 +1417,7 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 	case USB_EP_TYPE_INTERRUPT:
 		type = 3U;
 		ss_type = 1U;
-		if (extra != 0U) {
+		if ((extra != 0U) && !priv->speed_ss) {
 			return -ENOTSUP;
 		}
 		break;
@@ -1582,7 +1595,8 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	uib_wr(dev, LNK_INTR_MASK, LNK_STATE_CHG | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
 	uib_wr(dev, PROT_INTR_MASK,
 	       PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
-		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK);
+		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK |
+		       (IS_ENABLED(CONFIG_UDC_ENABLE_SOF) ? PROT_ITP : 0U));
 	uib_wr(dev, UIB_INTR_MASK,
 	       (usb2 ? uib_rd(dev, UIB_INTR_MASK) : 0U) | UIB_INTR_LNK | UIB_INTR_PROT);
 	irq_unlock(key);
