@@ -4,7 +4,7 @@
  */
 
 /*
- * Infineon EZ-USB FX3 USB 2.0 device controller (UIB device function).
+ * Infineon EZ-USB FX3 USB device controller (UIB device function).
  *
  * EZ-USB FX3 Technical Reference Manual (001-76074 Rev. *F): 6.4 and 6.7
  * (USB 2.0 device), 10.9-10.13 (UIB registers), 5.5 and 10.25 (DMA
@@ -50,7 +50,26 @@
  * Start of frame (DEV_CTL_INTR.SOF, every microframe at high speed) is
  * reported only with CONFIG_UDC_ENABLE_SOF.
  *
- * Not yet supported: remote wakeup, test modes, USB 3.0.
+ * SuperSpeed (devicetree maximum-speed = "super-speed"; TRM 6.8-6.9,
+ * 10.15-10.16): enabling the controller turns the USB 3.0 PHY and link on
+ * instead of the USB 2.0 ones. Beyond the TRM's steps this takes the
+ * boot firmware's values for the MPLL, the TX trim and the LMP timers,
+ * and, from a disassembly of the SDK library (described, not copied),
+ * the link timers its CyFx3Usb3LnkSetup sets and five writes through
+ * the PHY's register port (LNK_PHY_CR_*, not in the TRM); whether all of
+ * these are needed has not been tested. After link training the host
+ * sends its LMP Port Capability and Port Configuration; the driver must
+ * answer the latter (PROT_LMP_PORT_CONFIGURATION_TX.LMP_SEND, from the
+ * SDK header) or the link drops. EP0 must be typed as control in
+ * PROT_EPI/EPO_CS2[0] at connect and after each warm or hot reset
+ * (LNK_INTR.LTSSM_RESET), which the stack also sees as a bus reset.
+ * SETUP packets come with PROT_INTR.SUTOK, and PROT_CS.SS_SETUP_CLR_BUSY
+ * lets the data and status stages go on; SET_ADDRESS is again done by
+ * the controller (address in PROT_CS).
+ *
+ * Not yet supported: remote wakeup, test modes; at SuperSpeed, data
+ * endpoints, U1/U2 and function suspend, and falling back to USB 2.0
+ * when the USB 3.0 link does not come up (TRM 6.9.3).
  */
 
 #include "udc_common.h"
@@ -83,12 +102,16 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define UIB_CLK_PCLK_SRC(x)        ((uint32_t)(x) << 2)
 #define UIB_CLK_EPMCLK_SRC(x)      ((uint32_t)(x) << 0)
 #define UIB_CLK_SRC_USB2_PHY       0U /* 480 MHz / 4 */
+#define UIB_CLK_SRC_USB3_PHY       1U /* 125 MHz */
 #define UIB_CLK_SRC_BUS            2U
 
 /* UIB registers, offsets from the first reg range (TRM 10.9-10.13) */
+#define UIB_INTR              0x0000U
 #define UIB_INTR_MASK         0x0004U
 #define UIB_INTR_DEV_EP       BIT(4)
 #define UIB_INTR_DEV_CTL      BIT(5)
+#define UIB_INTR_LNK          BIT(8)
+#define UIB_INTR_PROT         BIT(9)
 #define PHY_CLK_AND_TEST      0x1008U
 #define PHY_DATABUS16_8       BIT(0)
 #define PHY_VLOAD             BIT(4)
@@ -128,6 +151,8 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define DEV_EP_INTR           0x1524U
 #define OTG_CTRL              0x180CU
 #define OTG_DEV_ENABLE        BIT(13)
+#define OTG_SSDEV_ENABLE      BIT(14)
+#define OTG_SSEPM_ENABLE      BIT(15)
 #define IEPM_CS               0x1C04U
 #define IEPM_EPM_FLUSH        BIT(28)
 #define IEPM_EPM_MUX_RESET    BIT(29)
@@ -140,11 +165,76 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define UIB_POWER_ACTIVE      BIT(0)
 #define UIB_POWER_RESETN      BIT(31)
 
+/* USB 3.0 link layer (TRM 10.15) */
+#define LNK_CONF                 0x3000U
+#define LNK_EPM_FIRST_DELAY      GENMASK(15, 12)
+#define LNK_LDN_DETECTION        BIT(9)
+#define LNK_INTR                 0x3004U
+#define LNK_INTR_MASK            0x3008U
+#define LNK_STATE_CHG            BIT(0)
+#define LNK_CONNECT              BIT(15)
+#define LNK_DISCONNECT           BIT(16)
+#define LNK_RESET                BIT(17)
+#define LNK_PHY_CONF             0x301CU
+#define PHY_CONF_TERM_OFF        0x20000001U /* terminations overridden to removed */
+#define PHY_CONF_TERM_ON         0xE0000001U /* terminations enabled and present */
+#define LNK_PHY_MPLL_STATUS      0x302CU
+#define MPLL_SDK                 0x00310018U /* boot firmware's value */
+#define MPLL_SSC_EN              BIT(10)
+#define LNK_PHY_TX_TRIM          0x303CU
+#define TX_TRIM_SDK              0x0B569011U /* SDK: 900 mV amplitude, de-emphasis 17 */
+#define LNK_DEVICE_POWER_CONTROL 0x3050U
+#define PWR_AUTO_U1              BIT(26)
+#define PWR_AUTO_U2              BIT(27)
+#define LNK_LTSSM_STATE          0x3054U
+#define LTSSM_STATE              GENMASK(5, 0)
+#define LTSSM_OVERRIDE_EN        BIT(12) /* with value 0: SS.Disabled */
+#define LTSSM_POLLING_LFPS       0x08U
+#define LTSSM_POLLING_RXEQ       0x09U
+#define LNK_COMPLIANCE_PATTERN_8 0x3158U
+#define CP8_LFPS                 BIT(11)
+/* Not in the TRM: the USB 3.0 PHY's register port (see the top) */
+#define LNK_PHY_CR_CTRL          0x3024U
+#define CR_CAP_ADDR              BIT(16)
+#define CR_CAP_DATA              BIT(17)
+#define CR_WRITE                 BIT(19)
+#define LNK_PHY_CR_STATUS        0x3028U
+#define CR_ACK                   BIT(16)
+
+/* USB 3.0 protocol layer (TRM 10.16) */
+#define PROT_CS                 0x3400U
+#define PROT_CS_ADDR            GENMASK(6, 0)
+#define PROT_CS_SETUP_CLR_BUSY  BIT(16)
+#define PROT_INTR               0x3404U
+#define PROT_INTR_MASK          0x3408U
+#define PROT_LMP_PORT_CAP       BIT(2)
+#define PROT_LMP_PORT_CFG       BIT(3)
+#define PROT_TIMEOUT_PORT_CAP   BIT(4)
+#define PROT_TIMEOUT_PORT_CFG   BIT(5)
+#define PROT_SUTOK              BIT(9)
+#define PROT_LMP_PORT_CAP_TIMER 0x3418U
+#define PROT_LMP_PORT_CFG_TIMER 0x341CU
+#define LMP_TIMER_18_5US        0x908U
+#define LMP_TX_DISABLE          BIT(31)
+#define LMP_RX_DISABLE          BIT(15)
+#define PROT_SETUPDAT0          0x3438U
+#define PROT_SETUPDAT1          0x343CU
+#define PROT_LMP_PORT_CFG_TX    0x3470U /* SDK header; not in the TRM */
+#define LMP_SEND                BIT(31)
+#define PROT_EPI_CS1(n)         (0x3500U + 4U * (n))
+#define PROT_EPI_CS2(n)         (0x3540U + 4U * (n))
+#define PROT_EPO_CS1(n)         (0x3600U + 4U * (n))
+#define PROT_EPO_CS2(n)         (0x3640U + 4U * (n))
+#define SSEP_VALID              BIT(0)
+#define SSEP_STALL              BIT(2)
+#define SSEP_CS2_EP0            0x43U /* type control (SDK's value) */
+
 /* DMA sockets: offsets from either reg range */
 #define SCK_BASE        0x8000U
 #define SCK_GLOBAL_INTR 0xFF00U
 
 #define EP0_MPS     64U
+#define EP0_SS_MPS  512U
 #define NUM_EPS_MAX 16U
 #define RING        CONFIG_UDC_INFINEON_FX3_DESCRIPTORS
 
@@ -175,6 +265,7 @@ struct udc_fx3_config {
 	unsigned int irq[3]; /* USB_DMA, USB_CORE, GCTL_POWER */
 	void (*make_thread)(const struct device *dev);
 	bool hs;
+	bool ss;
 };
 
 /*
@@ -210,6 +301,12 @@ struct udc_fx3_data {
 	struct udc_fx3_ring ring[2][NUM_EPS_MAX];
 	uint8_t addr;
 	bool speed_hs;
+	/* The USB 3.0 link is up (from LTSSM connect to disconnect) */
+	bool speed_ss;
+	/* LMP exchange: the host's port capability came, our response went */
+	bool lmp_cap;
+	bool lmp_cfg;
+	uint8_t ltssm;
 	bool setup_acked;
 	/* The status stage of a SET_ADDRESS the controller did itself */
 	bool fake_status;
@@ -550,7 +647,11 @@ static void udc_fx3_ep0_ack(const struct device *dev)
 
 	if (!priv->setup_acked) {
 		priv->setup_acked = true;
-		uib_set(dev, DEV_CS, DEV_CS_SETUP_CLR_BUSY);
+		if (priv->speed_ss) {
+			uib_set(dev, PROT_CS, PROT_CS_SETUP_CLR_BUSY);
+		} else {
+			uib_set(dev, DEV_CS, DEV_CS_SETUP_CLR_BUSY);
+		}
 	}
 }
 
@@ -566,6 +667,29 @@ static void udc_fx3_ep0_enable_hw(const struct device *dev)
 	       (uib_rd(dev, DEV_EPI_CS(0)) & ~(EP_PAYLOAD | EP_STALL)) | EP_VALID | EP0_MPS);
 	uib_wr(dev, DEV_EPO_CS(0),
 	       (uib_rd(dev, DEV_EPO_CS(0)) & ~(EP_PAYLOAD | EP_STALL)) | EP_VALID | EP0_MPS);
+}
+
+/*
+ * EP0 at SuperSpeed, at connect and after each reset (TRM 6.9.4; the
+ * boot firmware's order): type control in the protocol layer (the reset
+ * value 0x40 is isochronous), stall cleared, the endpoint memory on,
+ * EP0 valid with 512 bytes.
+ */
+static void udc_fx3_ss_ep0_enable(const struct device *dev)
+{
+	uib_wr(dev, PROT_EPI_CS2(0), SSEP_CS2_EP0);
+	uib_wr(dev, PROT_EPO_CS2(0), SSEP_CS2_EP0);
+	uib_clr(dev, PROT_EPO_CS1(0), SSEP_STALL);
+	uib_clr(dev, PROT_EPI_CS1(0), SSEP_STALL);
+	uib_set(dev, OTG_CTRL, OTG_SSEPM_ENABLE);
+	uib_set(dev, IEPM_CS, IEPM_EPM_FLUSH | IEPM_EPM_MUX_RESET);
+	k_busy_wait(1);
+	uib_clr(dev, IEPM_CS, IEPM_EPM_FLUSH | IEPM_EPM_MUX_RESET);
+	k_busy_wait(1);
+	uib_set(dev, PROT_EPI_CS1(0), SSEP_VALID);
+	uib_wr(dev, EEPM_ENDPOINT(0), EP0_SS_MPS);
+	uib_set(dev, PROT_EPO_CS1(0), SSEP_VALID);
+	uib_wr(dev, IEPM_ENDPOINT(0), EP0_SS_MPS);
 }
 
 /* Status IN stage: releasing the controller completes it. */
@@ -670,7 +794,8 @@ static void udc_fx3_done(const struct device *dev, uint8_t ep, int err)
 static void udc_fx3_handle_setup(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
-	uint8_t addr = FIELD_GET(DEV_CS_ADDR, uib_rd(dev, DEV_CS));
+	uint8_t addr = priv->speed_ss ? FIELD_GET(PROT_CS_ADDR, uib_rd(dev, PROT_CS))
+				      : FIELD_GET(DEV_CS_ADDR, uib_rd(dev, DEV_CS));
 	struct usb_setup_packet setup;
 	unsigned int key;
 
@@ -712,6 +837,16 @@ static void udc_fx3_handle_setup(const struct device *dev)
 	udc_setup_received(dev, &setup);
 }
 
+static void udc_fx3_report_reset(const struct device *dev)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+
+	if (priv->reset_pending) {
+		priv->reset_pending = false;
+		udc_submit_event(dev, UDC_EVT_RESET, 0);
+	}
+}
+
 static void udc_fx3_handle_reset(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
@@ -726,7 +861,11 @@ static void udc_fx3_handle_reset(const struct device *dev)
 
 	udc_fx3_sck_reset(dev, USB_CONTROL_EP_IN);
 	udc_fx3_sck_reset(dev, USB_CONTROL_EP_OUT);
-	udc_fx3_ep0_enable_hw(dev);
+	if (priv->speed_ss) {
+		udc_fx3_ss_ep0_enable(dev);
+	} else {
+		udc_fx3_ep0_enable_hw(dev);
+	}
 	priv->addr = 0U;
 	priv->speed_hs = false;
 	priv->fake_status = false;
@@ -738,17 +877,13 @@ static void udc_fx3_handle_reset(const struct device *dev)
 	 * The stack picks its descriptors by the speed it reads at the reset
 	 * event, and HSGRANT comes after URESET: report the reset at HSGRANT,
 	 * or at the first SETUP packet when the host stays at full speed.
+	 * At SuperSpeed the speed is known at the link reset: report it now,
+	 * before the next request is queued (the stack handles queued
+	 * transfers ahead of a reset still waiting in its message queue).
 	 */
 	priv->reset_pending = true;
-}
-
-static void udc_fx3_report_reset(const struct device *dev)
-{
-	struct udc_fx3_data *priv = udc_get_private(dev);
-
-	if (priv->reset_pending) {
-		priv->reset_pending = false;
-		udc_submit_event(dev, UDC_EVT_RESET, 0);
+	if (priv->speed_ss) {
+		udc_fx3_report_reset(dev);
 	}
 }
 
@@ -835,13 +970,161 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 	}
 }
 
+/*
+ * One write through the USB 3.0 PHY's register port (not in the TRM: the
+ * SDK library's CyFx3UsbWritePhyReg, from its disassembly): address, then
+ * data, each latched with a strobe the PHY acknowledges, then a write
+ * strobe. The PHY only answers while SSDEV_ENABLE is set.
+ */
+static int udc_fx3_ss_cr_strobe(const struct device *dev, uint32_t word, uint32_t strobe)
+{
+	bool ack = true;
+
+	uib_wr(dev, LNK_PHY_CR_CTRL, word | strobe);
+	for (int t = 0; (uib_rd(dev, LNK_PHY_CR_STATUS) & CR_ACK) == 0U; t++) {
+		if (t == 100) {
+			return -ETIMEDOUT;
+		}
+		k_busy_wait(1);
+	}
+	uib_wr(dev, LNK_PHY_CR_CTRL, word);
+	for (int t = 0; ack; t++) {
+		ack = (uib_rd(dev, LNK_PHY_CR_STATUS) & CR_ACK) != 0U;
+		if (ack && (t == 100)) {
+			return -ETIMEDOUT;
+		}
+		k_busy_wait(1);
+	}
+
+	return 0;
+}
+
+static int udc_fx3_ss_phy_write(const struct device *dev, uint16_t addr, uint16_t val)
+{
+	int err;
+
+	if ((uib_rd(dev, OTG_CTRL) & OTG_SSDEV_ENABLE) == 0U) {
+		return -EAGAIN;
+	}
+	uib_wr(dev, LNK_PHY_CR_CTRL, addr);
+	err = udc_fx3_ss_cr_strobe(dev, addr, CR_CAP_ADDR);
+	if (err == 0) {
+		uib_wr(dev, LNK_PHY_CR_CTRL, val);
+		err = udc_fx3_ss_cr_strobe(dev, val, CR_CAP_DATA);
+	}
+	if (err == 0) {
+		err = udc_fx3_ss_cr_strobe(dev, val, CR_WRITE);
+	}
+
+	return err;
+}
+
+/*
+ * USB 3.0 link interrupts. At connect the boot firmware sets the TX trim
+ * and writes the PHY (see the top), then EP0 is set up; a warm or hot
+ * reset sets EP0 up again and is a bus reset for the stack.
+ */
+static uint32_t udc_fx3_lnk_isr(const struct device *dev)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	uint32_t li = uib_rd(dev, LNK_INTR) & uib_rd(dev, LNK_INTR_MASK);
+	uint32_t evt = 0U;
+
+	uib_wr(dev, LNK_INTR, li);
+
+	if ((li & LNK_STATE_CHG) != 0U) {
+		uint8_t st = FIELD_GET(LTSSM_STATE, uib_rd(dev, LNK_LTSSM_STATE));
+
+		/*
+		 * Link training starts the LMP exchange over (the boot
+		 * firmware restarts its timers on entering Polling.LFPS or
+		 * Polling.RxEq).
+		 */
+		if (((st == LTSSM_POLLING_LFPS) || (st == LTSSM_POLLING_RXEQ)) &&
+		    (st != priv->ltssm)) {
+			uib_wr(dev, PROT_LMP_PORT_CAP_TIMER, LMP_TIMER_18_5US);
+			uib_wr(dev, PROT_LMP_PORT_CFG_TIMER, LMP_TIMER_18_5US | LMP_TX_DISABLE);
+			priv->lmp_cap = false;
+			priv->lmp_cfg = false;
+		}
+		priv->ltssm = st;
+	}
+	if ((li & LNK_CONNECT) != 0U) {
+		uib_wr(dev, LNK_PHY_TX_TRIM, TX_TRIM_SDK);
+		(void)udc_fx3_ss_phy_write(dev, 0x1006, 0x0180);
+		(void)udc_fx3_ss_phy_write(dev, 0x1024, 0x0080);
+		(void)udc_fx3_ss_phy_write(dev, 0x0030, 0x00C0);
+		(void)udc_fx3_ss_phy_write(dev, 0x1010, 0x0080);
+		udc_fx3_ss_ep0_enable(dev);
+		priv->speed_ss = true;
+	}
+	if ((li & LNK_RESET) != 0U) {
+		udc_fx3_ss_ep0_enable(dev);
+		evt |= EVT_RESET;
+	}
+	if ((li & LNK_DISCONNECT) != 0U) {
+		priv->speed_ss = false;
+	}
+
+	return evt;
+}
+
+/*
+ * USB 3.0 protocol interrupts: the LMP exchange after link training
+ * (boot firmware: answer the host's Port Configuration with our
+ * response, then stop both timers), and SETUP packets.
+ */
+static uint32_t udc_fx3_prot_isr(const struct device *dev)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	uint32_t pi = uib_rd(dev, PROT_INTR) & uib_rd(dev, PROT_INTR_MASK);
+	uint32_t evt = 0U;
+
+	uib_wr(dev, PROT_INTR, pi);
+
+	if ((pi & PROT_LMP_PORT_CAP) != 0U) {
+		uib_wr(dev, PROT_LMP_PORT_CAP_TIMER, LMP_TX_DISABLE | LMP_RX_DISABLE);
+		priv->lmp_cap = true;
+	}
+	if ((pi & PROT_LMP_PORT_CFG) != 0U) {
+		if (priv->lmp_cap && !priv->lmp_cfg) {
+			uib_set(dev, PROT_LMP_PORT_CFG_TX, LMP_SEND);
+			priv->lmp_cfg = true;
+		}
+		uib_wr(dev, PROT_LMP_PORT_CFG_TIMER, LMP_TX_DISABLE | LMP_RX_DISABLE);
+	}
+	if ((pi & (PROT_TIMEOUT_PORT_CAP | PROT_TIMEOUT_PORT_CFG)) != 0U) {
+		/* The link stays up without them; USB 2.0 fallback is not done. */
+		LOG_WRN("LMP timeout 0x%02x",
+			(unsigned int)(pi & (PROT_TIMEOUT_PORT_CAP | PROT_TIMEOUT_PORT_CFG)));
+	}
+	if ((pi & PROT_SUTOK) != 0U) {
+		/* A new SETUP clears the protocol stall of the last one. */
+		uib_clr(dev, PROT_EPI_CS1(0), SSEP_STALL);
+		uib_clr(dev, PROT_EPO_CS1(0), SSEP_STALL);
+		priv->setup[0] = uib_rd(dev, PROT_SETUPDAT0);
+		priv->setup[1] = uib_rd(dev, PROT_SETUPDAT1);
+		evt |= EVT_SETUP;
+	}
+
+	return evt;
+}
+
 static void udc_fx3_core_isr(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
+	uint32_t uib = uib_rd(dev, UIB_INTR) & uib_rd(dev, UIB_INTR_MASK);
 	uint32_t ctl = uib_rd(dev, DEV_CTL_INTR) & uib_rd(dev, DEV_CTL_INTR_MASK);
 	uint32_t evt = 0U;
 
 	uib_wr(dev, DEV_CTL_INTR, ctl);
+
+	if ((uib & UIB_INTR_LNK) != 0U) {
+		evt |= udc_fx3_lnk_isr(dev);
+	}
+	if ((uib & UIB_INTR_PROT) != 0U) {
+		evt |= udc_fx3_prot_isr(dev);
+	}
 
 	/* Every (micro)frame, so straight from here like udc_dwc2. */
 	if (IS_ENABLED(CONFIG_UDC_ENABLE_SOF) && ((ctl & CTL_SOF) != 0U)) {
@@ -1045,10 +1328,16 @@ static int udc_fx3_ep_set_halt(const struct device *dev, struct udc_ep_config *c
 	 * Protocol stall: both directions stall until the next SETUP, which
 	 * the interrupt clears (as the SDK does).
 	 */
-	uib_set(dev, DEV_EPI_CS(0), EP_STALL);
-	uib_set(dev, DEV_EPO_CS(0), EP_STALL);
 	priv->setup_acked = true;
-	uib_set(dev, DEV_CS, DEV_CS_SETUP_CLR_BUSY);
+	if (priv->speed_ss) {
+		uib_set(dev, PROT_EPI_CS1(0), SSEP_STALL);
+		uib_set(dev, PROT_EPO_CS1(0), SSEP_STALL);
+		uib_set(dev, PROT_CS, PROT_CS_SETUP_CLR_BUSY);
+	} else {
+		uib_set(dev, DEV_EPI_CS(0), EP_STALL);
+		uib_set(dev, DEV_EPO_CS(0), EP_STALL);
+		uib_set(dev, DEV_CS, DEV_CS_SETUP_CLR_BUSY);
+	}
 	LOG_DBG("Stall ep 0x%02x", cfg->addr);
 
 	return 0;
@@ -1093,12 +1382,82 @@ static enum udc_bus_speed udc_fx3_device_speed(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
+	if (priv->speed_ss) {
+		return UDC_BUS_SPEED_SS;
+	}
+
 	return priv->speed_hs ? UDC_BUS_SPEED_HS : UDC_BUS_SPEED_FS;
+}
+
+/*
+ * USB 3.0 PHY and link on (TRM 6.9.1-6.9.2 and the USB 3.0 branch of the
+ * boot firmware's PHY enable), with the link timers the SDK library's
+ * CyFx3Usb3LnkSetup sets (from its disassembly; offsets not in the TRM).
+ */
+static void udc_fx3_ss_enable(const struct device *dev)
+{
+	static const struct {
+		uint16_t off;
+		uint32_t val;
+	} lnk_timers[] = {
+		{0x309CU, 0x2710U}, {0x3080U, 0x2710U}, {0x3084U, 0x00FA004BU},
+		{0x30C4U, 0x4E2U},  {0x3078U, 0x7DU},   {0x30E8U, 0x00FFFFFFU},
+	};
+	struct udc_fx3_data *priv = udc_get_private(dev);
+	unsigned int key;
+	int err;
+
+	uib_wr(dev, LNK_INTR, UINT32_MAX);
+	uib_wr(dev, PROT_INTR, UINT32_MAX);
+	uib_wr(dev, LNK_DEVICE_POWER_CONTROL, PWR_AUTO_U1 | PWR_AUTO_U2);
+	for (size_t i = 0; i < ARRAY_SIZE(lnk_timers); i++) {
+		uib_wr(dev, lnk_timers[i].off, lnk_timers[i].val);
+	}
+	uib_wr(dev, PROT_LMP_PORT_CAP_TIMER, LMP_TIMER_18_5US);
+	uib_wr(dev, PROT_LMP_PORT_CFG_TIMER, LMP_TIMER_18_5US | LMP_TX_DISABLE);
+	uib_set(dev, LNK_COMPLIANCE_PATTERN_8, CP8_LFPS);
+	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_OFF);
+	priv->speed_ss = false;
+	priv->lmp_cap = false;
+	priv->lmp_cfg = false;
+	priv->ltssm = 0U;
+
+	/* The LTSSM is held in SS.Disabled while the PHY comes up. */
+	key = irq_lock();
+	uib_wr(dev, LNK_LTSSM_STATE, LTSSM_OVERRIDE_EN);
+	uib_set(dev, OTG_CTRL, OTG_SSDEV_ENABLE);
+	k_busy_wait(100);
+	uib_wr(dev, LNK_CONF,
+	       (uib_rd(dev, LNK_CONF) & ~LNK_EPM_FIRST_DELAY) |
+		       FIELD_PREP(LNK_EPM_FIRST_DELAY, 15U) | LNK_LDN_DETECTION);
+	uib_wr(dev, LNK_PHY_MPLL_STATUS, MPLL_SDK | MPLL_SSC_EN);
+	err = udc_fx3_ss_phy_write(dev, 0x0030, 0x00C0);
+	uib_clr(dev, LNK_LTSSM_STATE, LTSSM_OVERRIDE_EN);
+	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_ON);
+	k_busy_wait(100);
+	uib_clock_set(UIB_CLK_SRC_USB3_PHY, UIB_CLK_SRC_USB3_PHY);
+	uib_wr(dev, LNK_INTR_MASK, LNK_STATE_CHG | LNK_CONNECT | LNK_DISCONNECT | LNK_RESET);
+	uib_wr(dev, PROT_INTR_MASK,
+	       PROT_LMP_PORT_CAP | PROT_LMP_PORT_CFG | PROT_TIMEOUT_PORT_CAP |
+		       PROT_TIMEOUT_PORT_CFG | PROT_SUTOK);
+	uib_wr(dev, UIB_INTR_MASK, UIB_INTR_LNK | UIB_INTR_PROT);
+	irq_unlock(key);
+
+	if (err != 0) {
+		LOG_ERR("USB 3.0 PHY write failed (%d)", err);
+	}
 }
 
 static int udc_fx3_enable(const struct device *dev)
 {
+	const struct udc_fx3_config *config = dev->config;
 	unsigned int key;
+
+	if (config->ss) {
+		udc_fx3_ss_enable(dev);
+		LOG_DBG("Enable device %p (SuperSpeed)", dev);
+		return 0;
+	}
 
 	/* USB 2.0 PHY enable (SDK CyFx3BootUsbPhyEnable, USB 2.0 branch). */
 	uib_wr(dev, EHCI_PORTSC, PORTSC_WKOC_E);
@@ -1126,13 +1485,19 @@ static int udc_fx3_enable(const struct device *dev)
 
 static int udc_fx3_disable(const struct device *dev)
 {
+	struct udc_fx3_data *priv = udc_get_private(dev);
 	unsigned int key = irq_lock();
 
 	uib_set(dev, DEV_PWR_CS, DEV_PWR_DISCON);
+	/* USB 3.0 terminations off: left on, the next link start fails (TRM 6.8). */
+	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_OFF);
 	uib_wr(dev, UIB_INTR_MASK, 0U);
 	uib_wr(dev, DEV_CTL_INTR_MASK, 0U);
+	uib_wr(dev, LNK_INTR_MASK, 0U);
+	uib_wr(dev, PROT_INTR_MASK, 0U);
 	uib_wr(dev, OTG_CTRL, 0U);
 	uib_clock_set(UIB_CLK_SRC_BUS, UIB_CLK_SRC_BUS);
+	priv->speed_ss = false;
 	irq_unlock(key);
 
 	LOG_DBG("Disable device %p", dev);
@@ -1150,9 +1515,12 @@ static void udc_fx3_quiesce(const struct device *dev)
 	unsigned int key = irq_lock();
 
 	uib_set(dev, DEV_PWR_CS, DEV_PWR_DISCON);
+	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_OFF);
 	uib_wr(dev, UIB_INTR_MASK, 0U);
 	uib_wr(dev, DEV_CTL_INTR_MASK, 0U);
 	uib_wr(dev, DEV_EP_INTR_MASK, 0U);
+	uib_wr(dev, LNK_INTR_MASK, 0U);
+	uib_wr(dev, PROT_INTR_MASK, 0U);
 	sys_write32(sys_read32(GCTL_IOPOWER_INTR_MASK) & ~GCTL_IOPOWER_VBUS,
 		    GCTL_IOPOWER_INTR_MASK);
 	irq_unlock(key);
@@ -1262,6 +1630,7 @@ static int udc_fx3_driver_preinit(const struct device *dev)
 	k_event_init(&priv->events);
 
 	data->caps.hs = config->hs;
+	data->caps.ss = config->ss;
 	data->caps.mps0 = UDC_MPS0_64;
 	data->caps.out_ack = true;
 	data->caps.can_detect_vbus = true;
@@ -1396,6 +1765,7 @@ static const struct udc_api udc_fx3_api = {
 			DT_INST_IRQ_BY_IDX(n, 2, irq)},                                            \
 		.make_thread = udc_fx3_make_thread_##n,                                            \
 		.hs = DT_INST_ENUM_IDX_OR(n, maximum_speed, 2) >= 2,                               \
+		.ss = DT_INST_ENUM_IDX_OR(n, maximum_speed, 2) >= 3,                               \
 	};                                                                                         \
                                                                                                    \
 	static struct udc_fx3_data udc_priv_##n;                                                   \
