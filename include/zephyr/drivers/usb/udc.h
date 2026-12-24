@@ -298,6 +298,7 @@ struct udc_api {
 	int (*ep_disable)(const struct device *dev,
 			  struct udc_ep_config *const cfg);
 	int (*host_wakeup)(const struct device *dev);
+	int (*function_wake)(const struct device *dev, const uint8_t iface);
 	int (*set_address)(const struct device *dev,
 			   const uint8_t addr);
 	int (*test_mode)(const struct device *dev,
@@ -651,6 +652,41 @@ static inline int udc_host_wakeup(const struct device *dev)
 		ret = -EPERM;
 	} else {
 		ret = api->host_wakeup(dev);
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
+ * @brief Send a Function Wake device notification.
+ *
+ * At SuperSpeed, tell the host that the function with first interface
+ * @p iface asks for remote wakeup (a Device Notification TP of type
+ * Function Wake). The link must be in U0, so if the bus was suspended
+ * call udc_host_wakeup() first.
+ *
+ * @param[in] dev    Pointer to device struct of the driver instance
+ * @param[in] iface  First interface of the function
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EPERM controller is not enabled (or not initialized)
+ * @retval -ENOTSUP not supported by the controller or at this speed
+ */
+static inline int udc_function_wake(const struct device *dev, const uint8_t iface)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (api->function_wake == NULL) {
+		return -ENOTSUP;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else {
+		ret = api->function_wake(dev, iface);
 	}
 	api->unlock(dev);
 
