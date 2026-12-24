@@ -19,6 +19,7 @@
 #include "usbd_class.h"
 #include "usbd_class_api.h"
 #include "usbd_interface.h"
+#include "usbd_endpoint.h"
 #include "usbd_msg.h"
 
 #include <zephyr/logging/log.h>
@@ -436,6 +437,42 @@ static struct net_buf *sreq_get_status(struct usbd_context *const uds_ctx)
 	return buf;
 }
 
+/* Number of endpoint descriptors in a configuration */
+static size_t cfg_count_endpoints(struct usbd_config_node *const cfg_nd,
+				  const enum usbd_speed speed)
+{
+	struct usbd_class_node *c_nd;
+	size_t n = 0;
+
+	SYS_SLIST_FOR_EACH_CONTAINER(&cfg_nd->class_list, c_nd, node) {
+		struct usb_desc_header *const *dhp;
+
+		dhp = usbd_class_get_desc(c_nd->c_data, speed);
+		while (dhp != NULL && *dhp != NULL && (*dhp)->bLength != 0) {
+			if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
+				n++;
+			}
+			dhp++;
+		}
+	}
+
+	return n;
+}
+
+/*
+ * At SuperSpeed, an endpoint descriptor derived from the high-speed one,
+ * followed by its companion descriptor (USB 3.2 9.6.6, 9.6.7).
+ */
+static void cfg_add_ss_endpoint(struct net_buf *const buf, const struct usb_ep_descriptor *const hs)
+{
+	struct usb_ss_ep_companion_descriptor comp;
+	struct usb_ep_descriptor ss;
+
+	usbd_ep_desc_from_hs(hs, &ss, &comp);
+	net_buf_add_mem(buf, &ss, MIN(net_buf_tailroom(buf), sizeof(ss)));
+	net_buf_add_mem(buf, &comp, MIN(net_buf_tailroom(buf), sizeof(comp)));
+}
+
 /*
  * This function handles configuration and USB2.0 other-speed-configuration
  * descriptor type requests.
@@ -485,6 +522,14 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 		memcpy(&other_desc, cfg_nd->desc, sizeof(other_desc));
 		other_desc.bDescriptorType = USB_DESC_OTHER_SPEED;
 		cfg_desc = &other_desc;
+	} else if (uds_ctx->status.superspeed) {
+		/* Room for a companion descriptor after each endpoint */
+		memcpy(&other_desc, cfg_nd->desc, sizeof(other_desc));
+		other_desc.wTotalLength =
+			sys_cpu_to_le16(sys_le16_to_cpu(other_desc.wTotalLength) +
+					cfg_count_endpoints(cfg_nd, get_desc_speed) *
+						sizeof(struct usb_ss_ep_companion_descriptor));
+		cfg_desc = &other_desc;
 	} else {
 		cfg_desc = cfg_nd->desc;
 	}
@@ -506,6 +551,13 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 		}
 
 		while (*dhp != NULL && (*dhp)->bLength != 0) {
+			if (uds_ctx->status.superspeed && !other_cfg &&
+			    (*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
+				cfg_add_ss_endpoint(buf, (void *)*dhp);
+				dhp++;
+				continue;
+			}
+
 			len = MIN(net_buf_tailroom(buf), (*dhp)->bLength);
 			net_buf_add_mem(buf, *dhp, len);
 			dhp++;

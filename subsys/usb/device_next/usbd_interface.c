@@ -35,7 +35,14 @@ static int handle_ep_op(struct usbd_context *const uds_ctx,
 		ret = 0;
 		break;
 	case EP_OP_UP:
-		ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
+		if (uds_ctx->status.superspeed) {
+			struct usb_ep_descriptor ss_ed;
+
+			usbd_ep_desc_from_hs(ed, &ss_ed, NULL);
+			ret = usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);
+		} else {
+			ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
+		}
 		break;
 	case EP_OP_DOWN:
 		ret = usbd_ep_disable(uds_ctx->dev, ep, ep_bm);

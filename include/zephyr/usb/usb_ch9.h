@@ -228,6 +228,8 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_DESC_BOS			15
 /** Device capability descriptor type. */
 #define USB_DESC_DEVICE_CAPABILITY	16
+/** SuperSpeed endpoint companion descriptor type. */
+#define USB_DESC_SS_ENDPOINT_COMPANION	0x30
 /** @} */
 
 /**
@@ -451,6 +453,20 @@ struct usb_ep_descriptor {
 	uint16_t wMaxPacketSize;
 	/** Polling interval. */
 	uint8_t bInterval;
+} __packed;
+
+/** SuperSpeed Endpoint Companion Descriptor (USB 3.2 9.6.7) */
+struct usb_ss_ep_companion_descriptor {
+	/** Descriptor length. */
+	uint8_t bLength;
+	/** Descriptor type. */
+	uint8_t bDescriptorType;
+	/** Packets the endpoint can send or receive in a burst, minus one. */
+	uint8_t bMaxBurst;
+	/** Bulk: streams; isochronous: Mult. */
+	uint8_t bmAttributes;
+	/** Periodic endpoints: total bytes per service interval. */
+	uint16_t wBytesPerInterval;
 } __packed;
 
 /**

@@ -106,4 +106,19 @@ int usbd_ep_disable(const struct device *dev,
 		    const uint8_t ep,
 		    uint32_t *const ep_bm);
 
+/**
+ * @brief Derive a SuperSpeed endpoint from a high-speed one
+ *
+ * Bulk endpoints get 1024-byte packets. Interrupt and isochronous
+ * endpoints keep their bytes per interval: a high-bandwidth endpoint
+ * becomes a burst of 1024-byte packets.
+ *
+ * @param[in]  hs    High-speed endpoint descriptor
+ * @param[out] ss    SuperSpeed endpoint descriptor
+ * @param[out] comp  SuperSpeed endpoint companion descriptor, or NULL
+ */
+void usbd_ep_desc_from_hs(const struct usb_ep_descriptor *const hs,
+			  struct usb_ep_descriptor *const ss,
+			  struct usb_ss_ep_companion_descriptor *const comp);
+
 #endif /* ZEPHYR_INCLUDE_USBD_ENDPOINT_H */
