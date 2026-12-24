@@ -106,4 +106,22 @@ int usbd_ep_disable(const struct device *dev,
 		    const uint8_t ep,
 		    uint32_t *const ep_bm);
 
+/**
+ * @brief Packet size of a SuperSpeed endpoint for the controller
+ *
+ * A periodic endpoint's burst from its companion descriptor goes to the
+ * controller in the wMaxPacketSize bits that carry the additional
+ * transactions at high speed, so that the packets per service interval
+ * stay the same. Bulk endpoints keep their packet size.
+ *
+ * @param[in]  ed   SuperSpeed endpoint descriptor
+ * @param[in]  comp Its companion descriptor, or NULL
+ * @param[out] mps  Packet size for the controller
+ *
+ * @return 0 on success, -EINVAL without a companion descriptor,
+ *         -ENOTSUP for a burst over 3 packets or a Mult value
+ */
+int usbd_ep_ss_mps(const struct usb_ep_descriptor *const ed,
+		   const struct usb_ss_ep_companion_descriptor *const comp, uint16_t *const mps);
+
 #endif /* ZEPHYR_INCLUDE_USBD_ENDPOINT_H */

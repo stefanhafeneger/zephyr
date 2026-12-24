@@ -22,13 +22,6 @@ enum ep_op {
 	EP_OP_DOWN, /* Disable endpoint and update endpoints bitmap */
 };
 
-/*
- * At SuperSpeed, a periodic endpoint's burst from its companion
- * descriptor goes to the controller in the wMaxPacketSize bits that carry
- * the additional transactions at high speed, so that the packets per
- * service interval stay the same. Larger bursts and Mult are not
- * supported.
- */
 static int ss_ep_enable(struct usbd_context *const uds_ctx,
 			const struct usb_ep_descriptor *const ed,
 			const struct usb_ss_ep_companion_descriptor *const comp,
@@ -36,23 +29,13 @@ static int ss_ep_enable(struct usbd_context *const uds_ctx,
 {
 	struct usb_ep_descriptor ss_ed = *ed;
 	uint16_t mps;
+	int ret;
 
-	if (comp == NULL) {
-		LOG_ERR("No companion descriptor for ep 0x%02x", ed->bEndpointAddress);
-		return -EINVAL;
+	ret = usbd_ep_ss_mps(ed, comp, &mps);
+	if (ret) {
+		return ret;
 	}
 
-	if ((ed->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_BULK) {
-		return usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
-	}
-
-	if (comp->bMaxBurst > 2U || (comp->bmAttributes & 0x3U) != 0U) {
-		LOG_ERR("Unsupported burst %u, attributes 0x%02x for ep 0x%02x", comp->bMaxBurst,
-			comp->bmAttributes, ed->bEndpointAddress);
-		return -ENOTSUP;
-	}
-
-	mps = sys_le16_to_cpu(ed->wMaxPacketSize) | ((uint16_t)comp->bMaxBurst << 11);
 	ss_ed.wMaxPacketSize = sys_cpu_to_le16(mps);
 
 	return usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);

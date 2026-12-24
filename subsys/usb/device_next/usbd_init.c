@@ -19,16 +19,31 @@ LOG_MODULE_REGISTER(usbd_init, CONFIG_USBD_LOG_LEVEL);
 
 /* TODO: Allow to disable automatic assignment of endpoint features */
 
-/* Assign endpoint address and update wMaxPacketSize */
-static int assign_ep_addr(const struct device *dev,
-			  struct usb_ep_descriptor *const ed,
-			  uint32_t *const config_ep_bm,
+/*
+ * Assign endpoint address and update wMaxPacketSize. At SuperSpeed the
+ * controller is asked for the packet size it gets at enable, with the
+ * burst of the companion descriptor comp, which the descriptor keeps.
+ */
+static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *const ed,
+			  const struct usb_ss_ep_companion_descriptor *const comp,
+			  const enum usbd_speed speed, uint32_t *const config_ep_bm,
 			  uint32_t *const class_ep_bm)
 {
+	const uint16_t desc_mps = sys_le16_to_cpu(ed->wMaxPacketSize);
+	uint16_t try_mps = desc_mps;
 	int ret = -ENODEV;
 
+	if (speed == USBD_SPEED_SS && desc_mps != 0U) {
+		ret = usbd_ep_ss_mps(ed, comp, &try_mps);
+		if (ret) {
+			return ret;
+		}
+
+		ret = -ENODEV;
+	}
+
 	for (unsigned int idx = 1; idx < 16U; idx++) {
-		uint16_t mps = sys_le16_to_cpu(ed->wMaxPacketSize);
+		uint16_t mps = try_mps;
 		uint8_t ep;
 
 		if (USB_EP_DIR_IS_IN(ed->bEndpointAddress)) {
@@ -50,6 +65,10 @@ static int assign_ep_addr(const struct device *dev,
 		if (ret == 0) {
 			LOG_DBG("ep 0x%02x -> 0x%02x", ed->bEndpointAddress, ep);
 			ed->bEndpointAddress = ep;
+			if (try_mps != desc_mps) {
+				mps = desc_mps;
+			}
+
 			ed->wMaxPacketSize = sys_cpu_to_le16(mps);
 			usbd_ep_bm_set(class_ep_bm, ed->bEndpointAddress);
 			usbd_ep_bm_set(config_ep_bm, ed->bEndpointAddress);
@@ -153,9 +172,17 @@ static int init_configuration_inst(struct usbd_context *const uds_ctx,
 		}
 
 		if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
+			const struct usb_ss_ep_companion_descriptor *comp = NULL;
+
 			ed = (struct usb_ep_descriptor *)(*dhp);
-			ret = assign_ep_addr(uds_ctx->dev, ed,
-					     config_ep_bm, &class_ep_bm);
+			/* USB 3.2, 9.6.7: the companion follows its endpoint */
+			if (dhp[1] != NULL &&
+			    dhp[1]->bDescriptorType == USB_DESC_SS_ENDPOINT_COMPANION) {
+				comp = (const void *)dhp[1];
+			}
+
+			ret = assign_ep_addr(uds_ctx->dev, ed, comp, speed, config_ep_bm,
+					     &class_ep_bm);
 			if (ret) {
 				return ret;
 			}

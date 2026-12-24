@@ -32,6 +32,30 @@ int usbd_ep_enable(const struct device *dev,
 	return ret;
 }
 
+int usbd_ep_ss_mps(const struct usb_ep_descriptor *const ed,
+		   const struct usb_ss_ep_companion_descriptor *const comp, uint16_t *const mps)
+{
+	if (comp == NULL) {
+		LOG_ERR("No companion descriptor for ep 0x%02x", ed->bEndpointAddress);
+		return -EINVAL;
+	}
+
+	*mps = sys_le16_to_cpu(ed->wMaxPacketSize);
+	if ((ed->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_BULK) {
+		return 0;
+	}
+
+	if (comp->bMaxBurst > 2U || (comp->bmAttributes & 0x3U) != 0U) {
+		LOG_ERR("Unsupported burst %u, attributes 0x%02x for ep 0x%02x", comp->bMaxBurst,
+			comp->bmAttributes, ed->bEndpointAddress);
+		return -ENOTSUP;
+	}
+
+	*mps |= (uint16_t)comp->bMaxBurst << 11;
+
+	return 0;
+}
+
 int usbd_ep_disable(const struct device *dev,
 		    const uint8_t ep,
 		    uint32_t *const ep_bm)
