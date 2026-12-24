@@ -84,8 +84,9 @@
  *
  * Remote wakeup at USB 2.0 drives resume signalling for 12 ms.
  *
- * Not yet supported: test modes; at SuperSpeed, function suspend and
- * remote wakeup.
+ * USB 2.0 test modes are set in DEV_CS on SET_FEATURE(TEST_MODE).
+ *
+ * Not yet supported: at SuperSpeed, function suspend and remote wakeup.
  */
 
 #include "udc_common.h"
@@ -135,6 +136,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define PHY_EN_SWITCH         BIT(31)
 #define DEV_CS                0x1400U
 #define DEV_CS_ADDR           GENMASK(22, 16)
+#define DEV_CS_TEST_MODE      GENMASK(25, 23)
 #define DEV_CS_SETUP_CLR_BUSY BIT(26)
 #define DEV_PWR_CS            0x1408U
 #define DEV_PWR_SIGRSUME      BIT(0)
@@ -1555,6 +1557,34 @@ static int udc_fx3_set_address(const struct device *dev, const uint8_t addr)
 	return 0;
 }
 
+/*
+ * USB 2.0 test modes Test_J, Test_K, Test_SE0_NAK and Test_Packet (TRM
+ * 10.11.1, DEV_CS TEST_MODE, the same values as the USB 2.0 test selectors).
+ * Test_Force_Enable is for hubs only. Leaving a test mode needs a power
+ * cycle.
+ */
+static int udc_fx3_test_mode(const struct device *dev, const uint8_t mode, const bool dryrun)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+
+	if (priv->speed_ss || (mode < USB_SFS_TEST_MODE_J) || (mode > USB_SFS_TEST_MODE_PACKET)) {
+		return -ENOTSUP;
+	}
+
+	if (FIELD_GET(DEV_CS_TEST_MODE, uib_rd(dev, DEV_CS)) != 0U) {
+		return -EALREADY;
+	}
+
+	if (!dryrun) {
+		uib_wr(dev, DEV_CS,
+		       (uib_rd(dev, DEV_CS) & ~DEV_CS_TEST_MODE) |
+			       FIELD_PREP(DEV_CS_TEST_MODE, mode));
+		LOG_DBG("Test mode %u", mode);
+	}
+
+	return 0;
+}
+
 static int udc_fx3_host_wakeup(const struct device *dev)
 {
 	struct udc_fx3_data *priv = udc_get_private(dev);
@@ -2016,6 +2046,7 @@ static const struct udc_api udc_fx3_api = {
 	.shutdown = udc_fx3_shutdown,
 	.set_address = udc_fx3_set_address,
 	.host_wakeup = udc_fx3_host_wakeup,
+	.test_mode = udc_fx3_test_mode,
 	.ep_enable = udc_fx3_ep_enable,
 	.ep_disable = udc_fx3_ep_disable,
 	.ep_set_halt = udc_fx3_ep_set_halt,
