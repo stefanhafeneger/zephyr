@@ -219,6 +219,13 @@
 			interrupts = <6 0>, <7 0>;
 			clocks = <&gctl_clk FX3_CLK_PIB>;
 			status = "disabled";
+
+			/* P-Port mailboxes (PIB_RD/WR_MAILBOX), in P-Port mode */
+			pp_mbox: mbox {
+				compatible = "infineon,fx3-mbox";
+				#mbox-cells = <1>;
+				status = "disabled";
+			};
 		};
 
 		/*
