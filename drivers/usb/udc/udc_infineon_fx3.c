@@ -82,8 +82,10 @@
  * (automatic accept); the boot firmware's U1/U2 handling and PHY
  * workarounds are not done, as the Mac never used U1 or U2.
  *
- * Not yet supported: remote wakeup, test modes; at SuperSpeed, function
- * suspend.
+ * Remote wakeup at USB 2.0 drives resume signalling for 12 ms.
+ *
+ * Not yet supported: test modes; at SuperSpeed, function suspend and
+ * remote wakeup.
  */
 
 #include "udc_common.h"
@@ -135,6 +137,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define DEV_CS_ADDR           GENMASK(22, 16)
 #define DEV_CS_SETUP_CLR_BUSY BIT(26)
 #define DEV_PWR_CS            0x1408U
+#define DEV_PWR_SIGRSUME      BIT(0)
 #define DEV_PWR_DISCON        BIT(3)
 #define DEV_PWR_HSM           BIT(7)
 #define DEV_SETUPDAT0         0x140CU
@@ -1554,7 +1557,18 @@ static int udc_fx3_set_address(const struct device *dev, const uint8_t addr)
 
 static int udc_fx3_host_wakeup(const struct device *dev)
 {
-	return -ENOTSUP;
+	struct udc_fx3_data *priv = udc_get_private(dev);
+
+	if (priv->speed_ss || !udc_is_suspended(dev)) {
+		return -ENOTSUP;
+	}
+
+	/* Drive K for 10 to 15 ms (TRM 10.11.3, DEV_PWR_CS SIGRSUME) */
+	uib_set(dev, DEV_PWR_CS, DEV_PWR_SIGRSUME);
+	k_msleep(12);
+	uib_clr(dev, DEV_PWR_CS, DEV_PWR_SIGRSUME);
+
+	return 0;
 }
 
 static enum udc_bus_speed udc_fx3_device_speed(const struct device *dev)
@@ -1919,6 +1933,7 @@ static int udc_fx3_driver_preinit(const struct device *dev)
 	data->caps.mps0 = UDC_MPS0_64;
 	data->caps.out_ack = true;
 	data->caps.can_detect_vbus = true;
+	data->caps.rwup = true;
 
 	for (size_t i = 0; i < config->num_of_eps; i++) {
 		struct udc_ep_config *out = &config->ep_cfg_out[i];
