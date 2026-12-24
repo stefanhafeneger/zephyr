@@ -28,6 +28,17 @@ config UDC_INFINEON_FX3_DESCRIPTORS
 	  more than one, the next is ready while the current one is on the
 	  bus, which isochronous endpoints need at high speed.
 
+config UDC_INFINEON_FX3_MAX_STREAMS
+	int "SuperSpeed bulk MaxStreams"
+	range 0 3
+	default 0
+	help
+	  Bulk endpoints can have up to 2^n streams at SuperSpeed. Each
+	  stream needs a DMA socket: stream 1 uses the endpoint's own, and
+	  streams 2 to 2^n use the top 2^n - 1 sockets in each direction,
+	  whose endpoints are then not available. One endpoint per direction
+	  can have streams at a time. 0 disables streams.
+
 config UDC_INFINEON_FX3_THREAD_PRIORITY
 	int "Infineon EZ-USB FX3 UDC driver thread priority"
 	default 8

@@ -96,6 +96,19 @@
  *
  * Remote wakeup at USB 2.0 drives resume signalling for 12 ms.
  *
+ * SuperSpeed bulk streams (CONFIG_UDC_INFINEON_FX3_MAX_STREAMS): each
+ * stream of an endpoint gets a DMA socket of its own, mapped to the
+ * endpoint and stream ID with PROT_EPI/EPO_MAPPED_STREAM (TRM 10.16.14):
+ * stream 1 the endpoint's socket (as the SDK maps it), the others the
+ * sockets reserved at the top. Each socket runs its own ring, and queued
+ * requests are sorted onto the rings by stream ID, so that one stream
+ * waiting for the host does not hold up the others. Streams the host asks
+ * for that are not mapped are answered with NRDY by the controller. A
+ * queued OUT request lets the controller start its stream (ERDY), so a
+ * class queues OUT requests only on streams the host has made active
+ * (USB 3.2 8.12.1.4.3.4); a host that has not set the stream up may treat
+ * it as an error (xHCI 4.12.2.1).
+ *
  * USB 2.0 test modes are set in DEV_CS on SET_FEATURE(TEST_MODE).
  *
  * Not supported at SuperSpeed: function suspend and remote wakeup. With
@@ -278,12 +291,21 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define LMP_FORCE_LINKPM_ACCEPT BIT(8)
 #define PROT_LMP_PORT_CFG_TX    0x3470U /* SDK header; not in the TRM */
 #define LMP_SEND                BIT(31)
+#define PROT_EPI_MAPPED_STREAM(n) (0x35C0U + 4U * (n)) /* per socket */
+#define PROT_EPO_MAPPED_STREAM(n) (0x36C0U + 4U * (n))
+#define MAP_ENABLE                BIT(31)
+#define MAP_UNMAP                 BIT(30)
+#define MAP_UNMAPPED              BIT(29)
+#define MAP_EP                    GENMASK(19, 16)
+#define MAP_STREAM                GENMASK(15, 0)
 #define PROT_EPI_CS1(n)         (0x3500U + 4U * (n))
 #define PROT_EPI_CS2(n)         (0x3540U + 4U * (n))
 #define PROT_EPO_CS1(n)         (0x3600U + 4U * (n))
 #define PROT_EPO_CS2(n)         (0x3640U + 4U * (n))
 #define SSEP_VALID              BIT(0)
 #define SSEP_STALL              BIT(2)
+#define SSEP_STREAM_EN            BIT(3)
+#define SSEP_STREAM_ERR_STALL     BIT(5) /* stall on a stream error, as the SDK sets it */
 #define SSEP_CS2_EP0            0x43U /* type control (SDK's value) */
 #define SSEP_CS2_TYPE           GENMASK(1, 0) /* 0 iso, 1 interrupt, 2 bulk */
 #define SSEP_CS2_ISOINPKS       GENMASK(7, 2) /* packets per service interval */
@@ -301,6 +323,9 @@ LOG_MODULE_REGISTER(udc_infineon_fx3, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define EP0_MPS     64U
 #define EP0_SS_MPS  512U
 #define NUM_EPS_MAX 16U
+/* Streams per stream endpoint, and the sockets streams 2 and up take */
+#define NUM_STREAMS BIT(CONFIG_UDC_INFINEON_FX3_MAX_STREAMS)
+#define STREAM_SCKS (NUM_STREAMS - 1U)
 #define RING        CONFIG_UDC_INFINEON_FX3_DESCRIPTORS
 
 #define DEV_CTL_EVENTS                                                                             \
@@ -351,6 +376,11 @@ struct udc_fx3_ring {
 	uint8_t head;  /* next slot to fill */
 	uint8_t tail;  /* oldest slot in the hardware */
 	uint8_t count; /* slots in the hardware */
+	/* Endpoint the socket serves, and its stream (0 without streams) */
+	uint8_t owner;
+	uint16_t stream;
+	/* A stream's requests waiting for a free slot */
+	sys_slist_t pending;
 };
 
 struct udc_fx3_data {
@@ -367,7 +397,7 @@ struct udc_fx3_data {
 	atomic_t ep_err;
 	/* EP0's DMA descriptors, [0] OUT, [1] IN */
 	uint16_t ep0_dscr[2];
-	/* The data endpoints' rings, [0] OUT, [1] IN; index 0 unused */
+	/* The data sockets' rings, [0] OUT, [1] IN; index 0 unused */
 	struct udc_fx3_ring ring[2][NUM_EPS_MAX];
 	uint8_t addr;
 	bool speed_hs;
@@ -449,6 +479,50 @@ static inline struct udc_fx3_ring *ep_ring(const struct device *dev, uint8_t ep)
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
 	return &priv->ring[USB_EP_DIR_IS_IN(ep) ? 1 : 0][USB_EP_GET_IDX(ep)];
+}
+
+/* Socket (as an endpoint address) of a stream; stream 0 or 1 is the endpoint's */
+static inline uint8_t stream_sck(const struct device *dev, uint8_t ep, uint16_t stream)
+{
+	const struct udc_fx3_config *config = dev->config;
+
+	if (stream <= 1U) {
+		return ep;
+	}
+
+	return (ep & USB_EP_DIR_MASK) | (config->num_of_eps - STREAM_SCKS + stream - 2U);
+}
+
+/* The sockets of an endpoint: its own, or one per stream */
+static size_t ep_scks(const struct device *dev, const struct udc_ep_config *cfg, uint8_t *scks)
+{
+	size_t n = MIN(BIT(cfg->ss_streams), NUM_STREAMS);
+
+	if ((CONFIG_UDC_INFINEON_FX3_MAX_STREAMS == 0) || (cfg->ss_streams == 0U)) {
+		scks[0] = cfg->addr;
+		return 1U;
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		scks[i] = stream_sck(dev, cfg->addr, i + 1U);
+	}
+
+	return n;
+}
+
+static void udc_fx3_ep_busy_update(const struct device *dev, uint8_t ep)
+{
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
+	uint8_t scks[NUM_STREAMS];
+	size_t n = ep_scks(dev, cfg, scks);
+	bool busy = false;
+
+	for (size_t i = 0; i < n; i++) {
+		struct udc_fx3_ring *r = ep_ring(dev, scks[i]);
+
+		busy = busy || (r->count > 0U) || !sys_slist_is_empty(&r->pending);
+	}
+	udc_ep_set_busy(cfg, busy);
 }
 
 static inline uint32_t ep_cs(uint8_t ep)
@@ -607,10 +681,11 @@ static void udc_fx3_ring_start(const struct device *dev, uint8_t ep)
 		    sck + FX3_SCK_STATUS);
 }
 
-/* Stop a data endpoint's socket and give its requests back, in order. */
+/* Stop a data socket and give its requests back, in order. */
 static void udc_fx3_ring_cancel(const struct device *dev, uint8_t ep, int err)
 {
 	struct udc_fx3_ring *r = ep_ring(dev, ep);
+	sys_snode_t *node;
 
 	udc_fx3_sck_reset(dev, ep);
 	while (r->count > 0U) {
@@ -623,7 +698,10 @@ static void udc_fx3_ring_cancel(const struct device *dev, uint8_t ep, int err)
 			udc_submit_ep_event(dev, buf, err);
 		}
 	}
-	udc_ep_set_busy(udc_get_ep_cfg(dev, ep), false);
+	while ((node = sys_slist_get(&r->pending)) != NULL) {
+		udc_submit_ep_event(dev, CONTAINER_OF(node, struct net_buf, node), err);
+	}
+	udc_fx3_ep_busy_update(dev, r->owner);
 }
 
 /* Fill the next slot and hand it to the running socket. */
@@ -650,11 +728,26 @@ static void udc_fx3_ring_put(const struct device *dev, uint8_t ep, struct net_bu
 	fx3_dma_sck_event(sck_base(dev, ep), n, in);
 }
 
-/* Hand queued requests to a data endpoint's ring while there is room. */
+/* The next request for a socket: from the endpoint, or from its stream */
+static struct net_buf *udc_fx3_ring_next(struct udc_ep_config *cfg, struct udc_fx3_ring *r,
+					 bool take)
+{
+	sys_snode_t *node;
+
+	if (r->stream == 0U) {
+		return take ? udc_buf_get(cfg) : udc_buf_peek(cfg);
+	}
+
+	node = take ? sys_slist_get(&r->pending) : sys_slist_peek_head(&r->pending);
+
+	return (node != NULL) ? CONTAINER_OF(node, struct net_buf, node) : NULL;
+}
+
+/* Hand queued requests to a data socket's ring while there is room. */
 static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 {
-	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
 	struct udc_fx3_ring *r = ep_ring(dev, ep);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, r->owner);
 	bool in = USB_EP_DIR_IS_IN(ep);
 	struct net_buf *buf;
 
@@ -662,7 +755,7 @@ static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 		return;
 	}
 
-	while ((r->count < RING) && ((buf = udc_buf_peek(cfg)) != NULL)) {
+	while ((r->count < RING) && ((buf = udc_fx3_ring_next(cfg, r, false)) != NULL)) {
 		/* An IN request ending in a ZLP takes a second slot for it. */
 		bool zlp = in && udc_ep_buf_has_zlp(buf) && (buf->len != 0U);
 		size_t size = in ? buf->len : ROUND_UP(MAX(buf->size, 1U), 16U);
@@ -670,7 +763,7 @@ static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 		if (zlp && ((r->count + 2U) > RING)) {
 			break;
 		}
-		buf = udc_buf_get(cfg);
+		buf = udc_fx3_ring_next(cfg, r, true);
 		if ((size > FX3_DMA_BUFFER_MAX) || ((uintptr_t)buf->data % 16U != 0U)) {
 			udc_submit_ep_event(dev, buf, -EINVAL);
 			continue;
@@ -689,7 +782,36 @@ static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 			udc_fx3_ring_put(dev, ep, buf, buf->data, size);
 		}
 	}
-	udc_ep_set_busy(cfg, r->count > 0U);
+	udc_fx3_ep_busy_update(dev, r->owner);
+}
+
+/*
+ * Fill an endpoint's rings: on a stream endpoint, first sort the queued
+ * requests onto the rings of their streams.
+ */
+static void udc_fx3_ep_fill(const struct device *dev, uint8_t ep)
+{
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
+	uint8_t scks[NUM_STREAMS];
+	struct net_buf *buf;
+	size_t n;
+
+	if ((cfg == NULL) || !cfg->stat.enabled) {
+		return;
+	}
+
+	n = ep_scks(dev, cfg, scks);
+	if (cfg->ss_streams != 0U) {
+		while ((buf = udc_buf_get(cfg)) != NULL) {
+			uint16_t stream = udc_get_buf_info(buf)->stream_id;
+
+			sys_slist_append(&ep_ring(dev, stream_sck(dev, ep, stream))->pending,
+					 &buf->node);
+		}
+	}
+	for (size_t i = 0; i < n; i++) {
+		udc_fx3_ring_fill(dev, scks[i]);
+	}
 }
 
 /* Complete, in order, the slots the socket has finished with. */
@@ -722,7 +844,7 @@ static void udc_fx3_ring_retire(const struct device *dev, uint8_t ep)
 		}
 		udc_submit_ep_event(dev, buf, 0);
 	}
-	udc_ep_set_busy(udc_get_ep_cfg(dev, ep), r->count > 0U);
+	udc_fx3_ep_busy_update(dev, r->owner);
 }
 
 /* Let the controller go on with the data or status stage. */
@@ -1080,7 +1202,7 @@ static void udc_fx3_thread(void *arg1, void *arg2, void *arg3)
 				if (USB_EP_GET_IDX(ep) == 0U) {
 					udc_fx3_xfer_start(dev, ep);
 				} else {
-					udc_fx3_ring_fill(dev, ep);
+					udc_fx3_ep_fill(dev, ep_ring(dev, ep)->owner);
 				}
 			}
 		}
@@ -1402,9 +1524,16 @@ static int udc_fx3_ep_dequeue(const struct device *dev, struct udc_ep_config *co
 	unsigned int key;
 
 	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
-		udc_fx3_ring_cancel(dev, cfg->addr, -ECONNABORTED);
+		uint8_t scks[NUM_STREAMS];
+		size_t n = ep_scks(dev, cfg, scks);
+
+		for (size_t i = 0; i < n; i++) {
+			udc_fx3_ring_cancel(dev, scks[i], -ECONNABORTED);
+		}
 		udc_ep_cancel_queued(dev, cfg);
-		udc_fx3_ring_start(dev, cfg->addr);
+		for (size_t i = 0; i < n; i++) {
+			udc_fx3_ring_start(dev, scks[i]);
+		}
 		return 0;
 	}
 
@@ -1441,6 +1570,83 @@ static inline uint32_t prot_ep_cs1(uint8_t ep)
 {
 	return USB_EP_DIR_IS_IN(ep) ? PROT_EPI_CS1(USB_EP_GET_IDX(ep))
 				    : PROT_EPO_CS1(USB_EP_GET_IDX(ep));
+}
+
+/* PROT_EPI/EPO_CS1 of an enabled SuperSpeed endpoint */
+static inline uint32_t ssep_cs1(const struct udc_ep_config *cfg)
+{
+	return SSEP_VALID |
+	       ((cfg->ss_streams != 0U) ? (SSEP_STREAM_EN | SSEP_STREAM_ERR_STALL) : 0U);
+}
+
+static inline uint32_t mapped_stream(uint8_t sck)
+{
+	return USB_EP_DIR_IS_IN(sck) ? PROT_EPI_MAPPED_STREAM(USB_EP_GET_IDX(sck))
+				     : PROT_EPO_MAPPED_STREAM(USB_EP_GET_IDX(sck));
+}
+
+/*
+ * Map each stream of an endpoint to its socket (TRM 10.16.14; the SDK's
+ * CyU3PUsbMapStream), with the socket's packet size in the EPM and its ring
+ * running. Stream 1 is on the endpoint's own socket, which the caller sets
+ * up.
+ */
+static int udc_fx3_streams_map(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	uint8_t idx = USB_EP_GET_IDX(cfg->addr);
+	uint16_t mps = udc_mps_ep_size(cfg);
+	uint8_t scks[NUM_STREAMS];
+	size_t n = ep_scks(dev, cfg, scks);
+
+	for (size_t i = 1; i < n; i++) {
+		if (ep_ring(dev, scks[i])->owner != scks[i]) {
+			LOG_ERR("ep 0x%02x: stream sockets in use", cfg->addr);
+			return -EBUSY;
+		}
+	}
+
+	for (size_t i = 0; i < n; i++) {
+		struct udc_fx3_ring *r = ep_ring(dev, scks[i]);
+		uint8_t sck = USB_EP_GET_IDX(scks[i]);
+
+		r->owner = cfg->addr;
+		r->stream = i + 1U;
+		if (i > 0U) {
+			uib_wr(dev,
+			       USB_EP_DIR_IS_IN(cfg->addr) ? EEPM_ENDPOINT(sck)
+							   : IEPM_ENDPOINT(sck),
+			       mps);
+			udc_fx3_ring_start(dev, scks[i]);
+		}
+		uib_wr(dev, mapped_stream(scks[i]),
+		       MAP_ENABLE | FIELD_PREP(MAP_EP, idx) | FIELD_PREP(MAP_STREAM, i + 1U));
+	}
+
+	return 0;
+}
+
+/*
+ * Unmap a socket's stream (the SDK's CyU3PUsbChangeMapping): request the
+ * unmap, drop the mapping, wait until the endpoint's stream state machine
+ * lets go of it.
+ */
+static void udc_fx3_stream_unmap(const struct device *dev, uint8_t sck)
+{
+	uint32_t off = mapped_stream(sck);
+
+	if ((uib_rd(dev, off) & MAP_ENABLE) == 0U) {
+		return;
+	}
+	uib_set(dev, off, MAP_UNMAP);
+	uib_clr(dev, off, MAP_ENABLE);
+	for (int t = 0; (uib_rd(dev, off) & MAP_UNMAPPED) == 0U; t++) {
+		if (t == 100) {
+			LOG_WRN("socket 0x%02x unmap timed out", sck);
+			break;
+		}
+		k_busy_wait(1);
+	}
+	uib_wr(dev, off, 0U);
 }
 
 /*
@@ -1483,7 +1689,7 @@ static void udc_fx3_ss_ep_enable(const struct device *dev, struct udc_ep_config 
 	} else {
 		uib_wr(dev, PROT_EPO_CS2(idx), cs2);
 	}
-	uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID);
+	uib_wr(dev, prot_ep_cs1(cfg->addr), ssep_cs1(cfg));
 	udc_fx3_ss_seq_reset(dev, cfg->addr);
 }
 
@@ -1537,6 +1743,13 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 	       FIELD_PREP(EP_TYPE, type) | FIELD_PREP(EP_ISOINPKS, isoinpks) |
 		       FIELD_PREP(EP_PAYLOAD, mps & EP_PAYLOAD) | EP_VALID);
 	if (priv->speed_ss) {
+		if (cfg->ss_streams != 0U) {
+			int err = udc_fx3_streams_map(dev, cfg);
+
+			if (err != 0) {
+				return err;
+			}
+		}
 		udc_fx3_ss_ep_enable(dev, cfg, ss_type);
 	} else {
 		udc_fx3_toggle_reset(dev, cfg->addr);
@@ -1550,10 +1763,23 @@ static int udc_fx3_ep_enable(const struct device *dev, struct udc_ep_config *con
 static int udc_fx3_ep_disable(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
+		uint8_t scks[NUM_STREAMS];
+		size_t n = ep_scks(dev, cfg, scks);
+
 		uib_wr(dev, ep_cs(cfg->addr), uib_rd(dev, ep_cs(cfg->addr)) & ~EP_VALID);
 		/* Writing 0 leaves the status bits, which clear on writing 1. */
 		uib_wr(dev, prot_ep_cs1(cfg->addr), 0U);
-		udc_fx3_ring_cancel(dev, cfg->addr, -ECONNABORTED);
+		for (size_t i = 0; i < n; i++) {
+			struct udc_fx3_ring *r = ep_ring(dev, scks[i]);
+
+			if (r->stream != 0U) {
+				udc_fx3_stream_unmap(dev, scks[i]);
+			}
+			udc_fx3_ring_cancel(dev, scks[i], -ECONNABORTED);
+			r->owner = scks[i];
+			r->stream = 0U;
+		}
+		udc_ep_set_busy(cfg, false);
 	}
 
 	LOG_DBG("Disable ep 0x%02x", cfg->addr);
@@ -1566,7 +1792,7 @@ static int udc_fx3_ep_set_halt(const struct device *dev, struct udc_ep_config *c
 
 	if (USB_EP_GET_IDX(cfg->addr) != 0U) {
 		if (priv->speed_ss) {
-			uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID | SSEP_STALL);
+			uib_wr(dev, prot_ep_cs1(cfg->addr), ssep_cs1(cfg) | SSEP_STALL);
 		} else {
 			uib_set(dev, ep_cs(cfg->addr), EP_STALL);
 		}
@@ -1599,7 +1825,7 @@ static int udc_fx3_ep_clear_halt(const struct device *dev, struct udc_ep_config 
 	struct udc_fx3_data *priv = udc_get_private(dev);
 
 	if ((USB_EP_GET_IDX(cfg->addr) != 0U) && priv->speed_ss) {
-		uib_wr(dev, prot_ep_cs1(cfg->addr), SSEP_VALID);
+		uib_wr(dev, prot_ep_cs1(cfg->addr), ssep_cs1(cfg));
 		udc_fx3_ss_seq_reset(dev, cfg->addr);
 	} else if (USB_EP_GET_IDX(cfg->addr) != 0U) {
 		uib_clr(dev, ep_cs(cfg->addr), EP_STALL);
@@ -2130,6 +2356,19 @@ static int udc_fx3_driver_preinit(const struct device *dev)
 			in->caps.high_bandwidth = config->hs && ((i == 3) || (i == 7));
 			out->caps.ss_max_burst = config->ss ? 16U : 0U;
 			in->caps.ss_max_burst = config->ss ? 16U : 0U;
+			out->caps.ss_max_streams =
+				config->ss ? CONFIG_UDC_INFINEON_FX3_MAX_STREAMS : 0U;
+			in->caps.ss_max_streams =
+				config->ss ? CONFIG_UDC_INFINEON_FX3_MAX_STREAMS : 0U;
+			/* The top sockets carry streams, their endpoints are not offered. */
+			if (i >= config->num_of_eps - STREAM_SCKS) {
+				out->caps.bulk = 0;
+				out->caps.interrupt = 0;
+				out->caps.iso = 0;
+				in->caps.bulk = 0;
+				in->caps.interrupt = 0;
+				in->caps.iso = 0;
+			}
 		}
 		out->addr = USB_EP_DIR_OUT | i;
 		in->addr = USB_EP_DIR_IN | i;
@@ -2149,6 +2388,10 @@ static int udc_fx3_driver_preinit(const struct device *dev)
 		err = fx3_dma_dscr_alloc(&priv->ep0_dscr[1]);
 	}
 	for (size_t i = 1; (i < config->num_of_eps) && (err == 0); i++) {
+		priv->ring[0][i].owner = USB_EP_DIR_OUT | i;
+		priv->ring[1][i].owner = USB_EP_DIR_IN | i;
+		sys_slist_init(&priv->ring[0][i].pending);
+		sys_slist_init(&priv->ring[1][i].pending);
 		for (unsigned int j = 0; (j < RING) && (err == 0); j++) {
 			err = fx3_dma_dscr_alloc(&priv->ring[0][i].dscr[j]);
 			if (err == 0) {
@@ -2201,6 +2444,8 @@ static const struct udc_api udc_fx3_api = {
 
 #define UDC_FX3_DEVICE_DEFINE(n)                                                                   \
 	BUILD_ASSERT(DT_INST_PROP(n, num_bidir_endpoints) <= NUM_EPS_MAX);                         \
+	BUILD_ASSERT(DT_INST_PROP(n, num_bidir_endpoints) > STREAM_SCKS + 1U,                      \
+		     "No endpoints left besides the stream sockets");                              \
                                                                                                    \
 	K_KERNEL_STACK_DEFINE(udc_fx3_stack_##n, CONFIG_UDC_INFINEON_FX3_STACK_SIZE);              \
                                                                                                    \
