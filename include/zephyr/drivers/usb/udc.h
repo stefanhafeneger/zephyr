@@ -93,6 +93,11 @@ struct udc_ep_caps {
 	uint32_t out : 1;
 	/** Largest SuperSpeed burst in packets (1 to 16), 0 if no SuperSpeed */
 	uint32_t ss_max_burst: 5;
+	/**
+	 * Largest SuperSpeed bulk MaxStreams (2^n streams, n up to 15),
+	 * 0 if the endpoint does not support streams
+	 */
+	uint32_t ss_max_streams: 4;
 };
 
 /**
@@ -135,6 +140,8 @@ struct udc_ep_config {
 	uint8_t ss_burst;
 	/** SuperSpeed isochronous bursts per interval minus one (Mult) */
 	uint8_t ss_mult;
+	/** SuperSpeed bulk MaxStreams (2^n streams), 0 without streams */
+	uint8_t ss_streams;
 };
 
 
@@ -243,6 +250,11 @@ struct udc_buf_info {
 	void *owner;
 	/** Transfer result, 0 on success, other values on error */
 	int err;
+	/**
+	 * SuperSpeed bulk stream ID (1 to 2^MaxStreams) on an endpoint with
+	 * streams, 0 on other endpoints
+	 */
+	uint16_t stream_id;
 } __packed;
 
 /**
@@ -682,7 +694,9 @@ int udc_ep_try_config(const struct device *dev,
  * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
  * @param[in] interval   Polling interval (same as bInterval)
  * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
- * @param[in] mult       Isochronous bursts per interval minus one (Mult)
+ * @param[in] ss_attributes Companion attributes (same as the companion's
+ *                       bmAttributes): Mult of an isochronous endpoint,
+ *                       MaxStreams of a bulk endpoint, otherwise 0
  *
  * @return 0 on success, all other values should be treated as error.
  * @retval -ENOTSUP endpoint configuration not supported
@@ -690,7 +704,7 @@ int udc_ep_try_config(const struct device *dev,
  */
 int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
 			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
-			 const uint8_t mult);
+			 const uint8_t ss_attributes);
 
 /**
  * @brief Configure and enable endpoint.
@@ -729,7 +743,9 @@ int udc_ep_enable(const struct device *dev,
  * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
  * @param[in] interval   Polling interval (same as bInterval)
  * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
- * @param[in] mult       Isochronous bursts per interval minus one (Mult)
+ * @param[in] ss_attributes Companion attributes (same as the companion's
+ *                       bmAttributes): Mult of an isochronous endpoint,
+ *                       MaxStreams of a bulk endpoint, otherwise 0
  *
  * @return 0 on success, all other values should be treated as error.
  * @retval -EINVAL on wrong parameter (control IN/OUT endpoint)
@@ -739,7 +755,7 @@ int udc_ep_enable(const struct device *dev,
  */
 int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
 		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
-		     const uint8_t mult);
+		     const uint8_t ss_attributes);
 
 /**
  * @brief Disable endpoint.

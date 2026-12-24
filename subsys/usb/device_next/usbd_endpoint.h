@@ -107,22 +107,23 @@ int usbd_ep_disable(const struct device *dev,
 		    uint32_t *const ep_bm);
 
 /**
- * @brief Burst and Mult of a SuperSpeed endpoint
+ * @brief Burst and companion attributes of a SuperSpeed endpoint
  *
  * @param[in]  ed    SuperSpeed endpoint descriptor
  * @param[in]  comp  Its companion descriptor, or NULL
  * @param[out] burst Burst, packets minus one (bMaxBurst)
- * @param[out] mult  Isochronous bursts per interval minus one, 0 otherwise
+ * @param[out] ss_attributes Companion bmAttributes: Mult (isochronous) or
+ *                   MaxStreams (bulk)
  *
- * @return 0 on success, -EINVAL without a companion descriptor,
- *         -ENOTSUP for bulk streams
+ * @return 0 on success, -EINVAL without a companion descriptor
  */
 int usbd_ep_ss_burst(const struct usb_ep_descriptor *const ed,
 		     const struct usb_ss_ep_companion_descriptor *const comp, uint8_t *const burst,
-		     uint8_t *const mult);
+		     uint8_t *const ss_attributes);
 
 /**
- * @brief Enable a SuperSpeed endpoint with the burst of its companion
+ * @brief Enable a SuperSpeed endpoint with the burst and attributes of its
+ *        companion
  *
  * @param[in] dev   Pointer to UDC device
  * @param[in] ed    SuperSpeed endpoint descriptor

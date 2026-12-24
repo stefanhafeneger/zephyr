@@ -290,8 +290,21 @@ static bool ep_check_config(const struct device *dev,
  * (USB 3.2, 4.4.7.2).
  */
 static bool ep_check_ss(const struct udc_ep_config *const cfg, const uint8_t attributes,
-			const uint16_t mps, const uint8_t burst, const uint8_t mult)
+			const uint16_t mps, const uint8_t burst, const uint8_t ss_attributes)
 {
+	const uint8_t type = ep_attrib_get_transfer(attributes);
+	/* Mult in bits 1:0 (isochronous), MaxStreams in bits 4:0 (bulk) */
+	const uint8_t mult = (type == USB_EP_TYPE_ISO) ? (ss_attributes & 0x3U) : 0U;
+	const uint8_t streams = (type == USB_EP_TYPE_BULK) ? (ss_attributes & 0x1fU) : 0U;
+
+	if (ss_attributes != ((type == USB_EP_TYPE_ISO) ? mult : streams)) {
+		return false;
+	}
+
+	if (streams > cfg->caps.ss_max_streams) {
+		return false;
+	}
+
 	if (USB_MPS_ADDITIONAL_TRANSACTIONS(mps) != 0U || burst > 15U || mult > 2U) {
 		return false;
 	}
@@ -375,7 +388,7 @@ int udc_ep_try_config(const struct device *dev,
 
 int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
 			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
-			 const uint8_t mult)
+			 const uint8_t ss_attributes)
 {
 	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
 
@@ -383,7 +396,7 @@ int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8
 		return -ENODEV;
 	}
 
-	if (!ep_check_ss(cfg, attributes, *mps, burst, mult)) {
+	if (!ep_check_ss(cfg, attributes, *mps, burst, ss_attributes)) {
 		return -ENOTSUP;
 	}
 
@@ -392,7 +405,7 @@ int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8
 
 static int ep_enable(const struct device *dev, const uint8_t ep, const uint8_t attributes,
 		     const uint16_t mps, const uint8_t interval, const bool ss, const uint8_t burst,
-		     const uint8_t mult)
+		     const uint8_t ss_attributes)
 {
 	const struct udc_api *api = dev->api;
 	struct udc_ep_config *cfg;
@@ -409,7 +422,7 @@ static int ep_enable(const struct device *dev, const uint8_t ep, const uint8_t a
 	}
 
 	if (!ep_check_config(dev, cfg, ep, attributes, mps, interval) ||
-	    (ss && !ep_check_ss(cfg, attributes, mps, burst, mult))) {
+	    (ss && !ep_check_ss(cfg, attributes, mps, burst, ss_attributes))) {
 		LOG_ERR("Endpoint 0x%02x validation failed", cfg->addr);
 		return -ENODEV;
 	}
@@ -418,7 +431,13 @@ static int ep_enable(const struct device *dev, const uint8_t ep, const uint8_t a
 	cfg->mps = mps;
 	cfg->interval = interval;
 	cfg->ss_burst = burst;
-	cfg->ss_mult = mult;
+	cfg->ss_mult = 0U;
+	cfg->ss_streams = 0U;
+	if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_ISO) {
+		cfg->ss_mult = ss_attributes;
+	} else if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_BULK) {
+		cfg->ss_streams = ss_attributes;
+	}
 
 	cfg->stat.halted = 0;
 	cfg->stat.data1 = false;
@@ -436,7 +455,7 @@ int udc_ep_enable_internal(const struct device *dev, const uint8_t ep, const uin
 
 int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
 		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
-		     const uint8_t mult)
+		     const uint8_t ss_attributes)
 {
 	const struct udc_api *api = dev->api;
 	int ret;
@@ -449,7 +468,7 @@ int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t a
 	if (!udc_is_enabled(dev)) {
 		ret = -EPERM;
 	} else {
-		ret = ep_enable(dev, ep, attributes, mps, interval, true, burst, mult);
+		ret = ep_enable(dev, ep, attributes, mps, interval, true, burst, ss_attributes);
 	}
 	api->unlock(dev);
 
@@ -653,6 +672,21 @@ int udc_ep_enqueue(const struct device *dev, struct net_buf *const buf)
 
 	if (!cfg->stat.enabled) {
 		ret = -ENODEV;
+		goto ep_enqueue_error;
+	}
+
+	/*
+	 * Stream ID 0 on an endpoint without streams, 1 to 2^MaxStreams on a
+	 * stream endpoint (USB 3.2, 8.12.1.4.1 and Table 9-28)
+	 */
+	if (cfg->ss_streams == 0U && bi->stream_id != 0U) {
+		ret = -EINVAL;
+		goto ep_enqueue_error;
+	}
+
+	if (cfg->ss_streams != 0U &&
+	    (bi->stream_id == 0U || bi->stream_id > BIT(cfg->ss_streams))) {
+		ret = -EINVAL;
 		goto ep_enqueue_error;
 	}
 

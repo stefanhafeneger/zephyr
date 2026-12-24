@@ -29,11 +29,11 @@ static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *co
 			  const enum usbd_speed speed, uint32_t *const config_ep_bm,
 			  uint32_t *const class_ep_bm)
 {
-	uint8_t burst = 0U, mult = 0U;
+	uint8_t burst = 0U, ss_attributes = 0U;
 	int ret = -ENODEV;
 
 	if (speed == USBD_SPEED_SS) {
-		ret = usbd_ep_ss_burst(ed, comp, &burst, &mult);
+		ret = usbd_ep_ss_burst(ed, comp, &burst, &ss_attributes);
 		if (ret) {
 			return ret;
 		}
@@ -58,7 +58,7 @@ static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *co
 
 		if (speed == USBD_SPEED_SS) {
 			ret = udc_ep_try_config_ss(dev, ep, ed->bmAttributes, &mps, ed->bInterval,
-						   burst, mult);
+						   burst, ss_attributes);
 		} else {
 			ret = udc_ep_try_config(dev, ep, ed->bmAttributes, &mps, ed->bInterval);
 		}

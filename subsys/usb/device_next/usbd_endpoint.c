@@ -34,7 +34,7 @@ int usbd_ep_enable(const struct device *dev,
 
 int usbd_ep_ss_burst(const struct usb_ep_descriptor *const ed,
 		     const struct usb_ss_ep_companion_descriptor *const comp, uint8_t *const burst,
-		     uint8_t *const mult)
+		     uint8_t *const ss_attributes)
 {
 	if (comp == NULL) {
 		LOG_ERR("No companion descriptor for ep 0x%02x", ed->bEndpointAddress);
@@ -42,15 +42,7 @@ int usbd_ep_ss_burst(const struct usb_ep_descriptor *const ed,
 	}
 
 	*burst = comp->bMaxBurst;
-	*mult = 0U;
-	if ((ed->bmAttributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_ISO) {
-		*mult = comp->bmAttributes & 0x3U;
-	} else if (comp->bmAttributes != 0U) {
-		/* Bulk streams */
-		LOG_ERR("Unsupported attributes 0x%02x for ep 0x%02x", comp->bmAttributes,
-			ed->bEndpointAddress);
-		return -ENOTSUP;
-	}
+	*ss_attributes = comp->bmAttributes;
 
 	return 0;
 }
@@ -59,16 +51,17 @@ int usbd_ep_enable_ss(const struct device *dev, const struct usb_ep_descriptor *
 		      const struct usb_ss_ep_companion_descriptor *const comp,
 		      uint32_t *const ep_bm)
 {
-	uint8_t burst, mult;
+	uint8_t burst, ss_attributes;
 	int ret;
 
-	ret = usbd_ep_ss_burst(ed, comp, &burst, &mult);
+	ret = usbd_ep_ss_burst(ed, comp, &burst, &ss_attributes);
 	if (ret) {
 		return ret;
 	}
 
 	ret = udc_ep_enable_ss(dev, ed->bEndpointAddress, ed->bmAttributes,
-			       sys_le16_to_cpu(ed->wMaxPacketSize), ed->bInterval, burst, mult);
+			       sys_le16_to_cpu(ed->wMaxPacketSize), ed->bInterval, burst,
+			       ss_attributes);
 	if (ret == 0) {
 		usbd_ep_bm_set(ep_bm, ed->bEndpointAddress);
 	}
