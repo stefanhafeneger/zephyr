@@ -36,9 +36,21 @@ static int handle_ep_op(struct usbd_context *const uds_ctx,
 		break;
 	case EP_OP_UP:
 		if (uds_ctx->status.superspeed) {
+			struct usb_ss_ep_companion_descriptor comp;
 			struct usb_ep_descriptor ss_ed;
+			uint16_t mps;
 
-			usbd_ep_desc_from_hs(ed, &ss_ed, NULL);
+			/*
+			 * The controller gets a periodic endpoint's burst in
+			 * the bits that carry additional transactions at high
+			 * speed: packets per service interval stay the same.
+			 */
+			usbd_ep_desc_from_hs(ed, &ss_ed, &comp);
+			mps = sys_le16_to_cpu(ss_ed.wMaxPacketSize);
+			if ((ss_ed.bmAttributes & USB_EP_TRANSFER_TYPE_MASK) != USB_EP_TYPE_BULK) {
+				mps |= (uint16_t)comp.bMaxBurst << 11;
+			}
+			ss_ed.wMaxPacketSize = sys_cpu_to_le16(mps);
 			ret = usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);
 		} else {
 			ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
