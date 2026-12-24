@@ -21,20 +21,19 @@ LOG_MODULE_REGISTER(usbd_init, CONFIG_USBD_LOG_LEVEL);
 
 /*
  * Assign endpoint address and update wMaxPacketSize. At SuperSpeed the
- * controller is asked for the packet size it gets at enable, with the
- * burst of the companion descriptor comp, which the descriptor keeps.
+ * controller is also asked for the burst and Mult of the companion
+ * descriptor comp.
  */
 static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *const ed,
 			  const struct usb_ss_ep_companion_descriptor *const comp,
 			  const enum usbd_speed speed, uint32_t *const config_ep_bm,
 			  uint32_t *const class_ep_bm)
 {
-	const uint16_t desc_mps = sys_le16_to_cpu(ed->wMaxPacketSize);
-	uint16_t try_mps = desc_mps;
+	uint8_t burst = 0U, mult = 0U;
 	int ret = -ENODEV;
 
-	if (speed == USBD_SPEED_SS && desc_mps != 0U) {
-		ret = usbd_ep_ss_mps(ed, comp, &try_mps);
+	if (speed == USBD_SPEED_SS) {
+		ret = usbd_ep_ss_burst(ed, comp, &burst, &mult);
 		if (ret) {
 			return ret;
 		}
@@ -43,7 +42,7 @@ static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *co
 	}
 
 	for (unsigned int idx = 1; idx < 16U; idx++) {
-		uint16_t mps = try_mps;
+		uint16_t mps = sys_le16_to_cpu(ed->wMaxPacketSize);
 		uint8_t ep;
 
 		if (USB_EP_DIR_IS_IN(ed->bEndpointAddress)) {
@@ -57,18 +56,16 @@ static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *co
 			continue;
 		}
 
-
-		ret = udc_ep_try_config(dev, ep,
-					ed->bmAttributes, &mps,
-					ed->bInterval);
+		if (speed == USBD_SPEED_SS) {
+			ret = udc_ep_try_config_ss(dev, ep, ed->bmAttributes, &mps, ed->bInterval,
+						   burst, mult);
+		} else {
+			ret = udc_ep_try_config(dev, ep, ed->bmAttributes, &mps, ed->bInterval);
+		}
 
 		if (ret == 0) {
 			LOG_DBG("ep 0x%02x -> 0x%02x", ed->bEndpointAddress, ep);
 			ed->bEndpointAddress = ep;
-			if (try_mps != desc_mps) {
-				mps = desc_mps;
-			}
-
 			ed->wMaxPacketSize = sys_cpu_to_le16(mps);
 			usbd_ep_bm_set(class_ep_bm, ed->bEndpointAddress);
 			usbd_ep_bm_set(config_ep_bm, ed->bEndpointAddress);

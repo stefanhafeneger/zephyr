@@ -22,25 +22,6 @@ enum ep_op {
 	EP_OP_DOWN, /* Disable endpoint and update endpoints bitmap */
 };
 
-static int ss_ep_enable(struct usbd_context *const uds_ctx,
-			const struct usb_ep_descriptor *const ed,
-			const struct usb_ss_ep_companion_descriptor *const comp,
-			uint32_t *const ep_bm)
-{
-	struct usb_ep_descriptor ss_ed = *ed;
-	uint16_t mps;
-	int ret;
-
-	ret = usbd_ep_ss_mps(ed, comp, &mps);
-	if (ret) {
-		return ret;
-	}
-
-	ss_ed.wMaxPacketSize = sys_cpu_to_le16(mps);
-
-	return usbd_ep_enable(uds_ctx->dev, &ss_ed, ep_bm);
-}
-
 static int handle_ep_op(struct usbd_context *const uds_ctx, const enum ep_op op,
 			struct usb_ep_descriptor *const ed,
 			const struct usb_ss_ep_companion_descriptor *const comp,
@@ -55,7 +36,7 @@ static int handle_ep_op(struct usbd_context *const uds_ctx, const enum ep_op op,
 		break;
 	case EP_OP_UP:
 		if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
-			ret = ss_ep_enable(uds_ctx, ed, comp, ep_bm);
+			ret = usbd_ep_enable_ss(uds_ctx->dev, ed, comp, ep_bm);
 		} else {
 			ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
 		}

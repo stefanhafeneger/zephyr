@@ -107,21 +107,32 @@ int usbd_ep_disable(const struct device *dev,
 		    uint32_t *const ep_bm);
 
 /**
- * @brief Packet size of a SuperSpeed endpoint for the controller
+ * @brief Burst and Mult of a SuperSpeed endpoint
  *
- * A periodic endpoint's burst from its companion descriptor goes to the
- * controller in the wMaxPacketSize bits that carry the additional
- * transactions at high speed, so that the packets per service interval
- * stay the same. Bulk endpoints keep their packet size.
- *
- * @param[in]  ed   SuperSpeed endpoint descriptor
- * @param[in]  comp Its companion descriptor, or NULL
- * @param[out] mps  Packet size for the controller
+ * @param[in]  ed    SuperSpeed endpoint descriptor
+ * @param[in]  comp  Its companion descriptor, or NULL
+ * @param[out] burst Burst, packets minus one (bMaxBurst)
+ * @param[out] mult  Isochronous bursts per interval minus one, 0 otherwise
  *
  * @return 0 on success, -EINVAL without a companion descriptor,
- *         -ENOTSUP for a burst over 3 packets or a Mult value
+ *         -ENOTSUP for bulk streams
  */
-int usbd_ep_ss_mps(const struct usb_ep_descriptor *const ed,
-		   const struct usb_ss_ep_companion_descriptor *const comp, uint16_t *const mps);
+int usbd_ep_ss_burst(const struct usb_ep_descriptor *const ed,
+		     const struct usb_ss_ep_companion_descriptor *const comp, uint8_t *const burst,
+		     uint8_t *const mult);
+
+/**
+ * @brief Enable a SuperSpeed endpoint with the burst of its companion
+ *
+ * @param[in] dev   Pointer to UDC device
+ * @param[in] ed    SuperSpeed endpoint descriptor
+ * @param[in] comp  Its companion descriptor, or NULL
+ * @param[in] ep_bm Pointer to endpoint bitmap
+ *
+ * @return 0 on success, other values on fail.
+ */
+int usbd_ep_enable_ss(const struct device *dev, const struct usb_ep_descriptor *const ed,
+		      const struct usb_ss_ep_companion_descriptor *const comp,
+		      uint32_t *const ep_bm);
 
 #endif /* ZEPHYR_INCLUDE_USBD_ENDPOINT_H */
