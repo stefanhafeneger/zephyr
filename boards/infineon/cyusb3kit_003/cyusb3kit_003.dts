@@ -65,7 +65,7 @@
 	pinctrl-names = "default";
 };
 
-/* The FX3's USB connector (USB 2.0 device only for now). */
+/* The FX3's USB connector; High Speed unless maximum-speed is "super-speed". */
 &zephyr_udc0 {
 	status = "okay";
 };

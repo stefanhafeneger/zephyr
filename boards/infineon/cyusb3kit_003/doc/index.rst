@@ -24,7 +24,16 @@ Supported Features
 .. zephyr:board-supported-hw::
 
 The MMU is on with the FX3's fixed flat translation table, and both caches are
-on. The USB device controller is not supported yet.
+on.
+
+USB
+===
+
+The FX3's USB connector is a USB device port. It runs at High Speed by default.
+For SuperSpeed, set ``maximum-speed = "super-speed"`` on ``zephyr_udc0``, enable
+:kconfig:option:`CONFIG_USBD_MAX_SPEED_SUPER` and give the application a
+SuperSpeed configuration. The kit does not support the FX3's USB host and OTG
+function (kit user guide 3.6).
 
 Programming and Debugging
 *************************

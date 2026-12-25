@@ -15,6 +15,11 @@ supported:
   - eeprom
   - uart
   - watchdog
+  - counter
+  - dma
+  - hwinfo
+  - pwm
+  - usbd
 ram: 500
 flash: 512
 vendor: infineon
