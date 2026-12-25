@@ -4,7 +4,7 @@
  */
 
 /*
- * Reset cause of the Infineon EZ-USB FX3.
+ * Reset cause and device ID of the Infineon EZ-USB FX3.
  *
  * The always-on GCTL_CONTROL register (0xE0050000) keeps sticky flags for
  * the cause of the last hard reset or wakeup: POR (bit 0, power-on or
@@ -23,10 +23,19 @@
  *
  * Bits 30 (CPU_RESET_N) and 31 (HARD_RESET_N) of the same register reset
  * the device when written 0: every write keeps them at 1.
+ *
+ * The device ID is 64 bits in eFuses, the low word at 0xE0055010 and the
+ * high word at 0xE0055014. Neither the Technical Reference Manual nor the
+ * datasheet mentions it; the addresses are from an Infineon moderator on the
+ * Infineon Developer Community (thread "FX3 unique ID readout and
+ * interpretation", November 2022).
  */
+
+#include <string.h>
 
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/irq.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/sys_io.h>
 #include <zephyr/sys/util.h>
 
@@ -39,6 +48,23 @@
 #define GCTL_CPU_RESET_N  BIT(30)
 #define GCTL_HARD_RESET_N BIT(31)
 #define GCTL_CAUSES (GCTL_POR | GCTL_SW_RESET | GCTL_WDT_RESET | GCTL_WAKEUP_PWR | GCTL_WAKEUP_CLK)
+
+#define DIE_ID_LO 0xE0055010U
+#define DIE_ID_HI 0xE0055014U
+
+ssize_t z_impl_hwinfo_get_device_id(uint8_t *buffer, size_t length)
+{
+	uint32_t id[2];
+
+	/* Most significant byte first. */
+	id[0] = sys_cpu_to_be32(sys_read32(DIE_ID_HI));
+	id[1] = sys_cpu_to_be32(sys_read32(DIE_ID_LO));
+
+	length = MIN(length, sizeof(id));
+	memcpy(buffer, id, length);
+
+	return length;
+}
 
 int z_impl_hwinfo_get_reset_cause(uint32_t *cause)
 {
