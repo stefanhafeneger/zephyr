@@ -32,6 +32,8 @@ LOG_MODULE_REGISTER(usbd_uvc, CONFIG_USBD_VIDEO_LOG_LEVEL);
 #define UVC_VBUF_DONE 1
 #define UVC_MAX_FS_DESC (CONFIG_USBD_VIDEO_MAX_FORMATS + 13)
 #define UVC_MAX_HS_DESC (CONFIG_USBD_VIDEO_MAX_FORMATS + 13)
+/* One more for the SuperSpeed endpoint companion */
+#define UVC_MAX_SS_DESC (CONFIG_USBD_VIDEO_MAX_FORMATS + 14)
 #define UVC_IDX_VC_UNIT 3
 #define UVC_MAX_HEADER_LENGTH 0xff
 
@@ -40,6 +42,9 @@ LOG_MODULE_REGISTER(usbd_uvc, CONFIG_USBD_VIDEO_LOG_LEVEL);
 
 /* Offset at which full-speed descriptors will start to be added */
 #define UVC_HS_DESC_IDX 10
+
+/* Offset at which SuperSpeed descriptors will start to be added */
+#define UVC_SS_DESC_IDX 10
 
 enum uvc_op {
 	UVC_OP_GET_ERRNO,
@@ -93,6 +98,11 @@ struct uvc_desc {
 	struct uvc_color_descriptor if1_color;
 	struct usb_ep_descriptor if1_ep_fs;
 	struct usb_ep_descriptor if1_ep_hs;
+#if USBD_SUPPORTS_SUPER_SPEED
+	/* The SuperSpeed endpoint, followed by its companion (USB 3.2, 9.6.7) */
+	struct usb_ep_descriptor if1_ep_ss;
+	struct usb_ss_ep_companion_descriptor if1_ep_ss_comp;
+#endif
 };
 
 struct uvc_data {
@@ -127,6 +137,7 @@ struct uvc_data {
 	/* Index where newly generated descriptors are appended */
 	unsigned int fs_desc_idx;
 	unsigned int hs_desc_idx;
+	unsigned int ss_desc_idx;
 	unsigned int fmt_desc_idx;
 	/* UVC error from latest request */
 	uint8_t err;
@@ -144,6 +155,7 @@ struct uvc_config {
 	/* Array of pointers to descriptors sent to the USB device stack and the host */
 	struct usb_desc_header **fs_desc;
 	struct usb_desc_header **hs_desc;
+	struct usb_desc_header **ss_desc;
 };
 
 /* Specialized version of UDC net_buf metadata with extra fields */
@@ -214,6 +226,12 @@ static uint8_t uvc_get_bulk_in(const struct device *dev)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(cfg->c_data);
 	struct uvc_desc *desc = cfg->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if1_ep_ss.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if1_ep_hs.bEndpointAddress;
@@ -225,6 +243,11 @@ static uint8_t uvc_get_bulk_in(const struct device *dev)
 static size_t uvc_get_bulk_mps(struct usbd_class_data *const c_data)
 {
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
+
+	if (USBD_SUPPORTS_SUPER_SPEED &&
+	    usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return 1024U;
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -1132,6 +1155,13 @@ static const void *uvc_get_desc(struct usbd_class_data *const c_data,
 	const struct uvc_config *const cfg = dev->config;
 	struct uvc_desc *desc = cfg->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (speed == USBD_SPEED_SS) {
+		desc->if1_hdr.bEndpointAddress = desc->if1_ep_ss.bEndpointAddress;
+		return cfg->ss_desc;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		desc->if1_hdr.bEndpointAddress = desc->if1_ep_hs.bEndpointAddress;
 		return cfg->hs_desc;
@@ -1142,7 +1172,7 @@ static const void *uvc_get_desc(struct usbd_class_data *const c_data,
 }
 
 static int uvc_assign_desc(const struct device *const dev, void *const desc,
-			   const bool add_to_fs, const bool add_to_hs)
+			   const bool add_to_fs, const bool add_to_hs, const bool add_to_ss)
 {
 	const struct uvc_config *cfg = dev->config;
 	struct uvc_data *data = dev->data;
@@ -1164,6 +1194,15 @@ static int uvc_assign_desc(const struct device *const dev, void *const desc,
 		cfg->hs_desc[data->hs_desc_idx] = desc;
 		data->hs_desc_idx++;
 		cfg->hs_desc[data->hs_desc_idx] = (struct usb_desc_header *)&nil_desc;
+	}
+
+	if (USBD_SUPPORTS_SUPER_SPEED && add_to_ss) {
+		if (data->ss_desc_idx + 1 >= UVC_MAX_SS_DESC) {
+			goto err;
+		}
+		cfg->ss_desc[data->ss_desc_idx] = desc;
+		data->ss_desc_idx++;
+		cfg->ss_desc[data->ss_desc_idx] = (struct usb_desc_header *)&nil_desc;
 	}
 
 	return 0;
@@ -1189,6 +1228,13 @@ static int uvc_deassign_all_descs(const struct device *const dev)
 	memset(&cfg->hs_desc[UVC_HS_DESC_IDX], 0x00, sizeof(*cfg->hs_desc) * n);
 	data->hs_desc_idx = UVC_HS_DESC_IDX;
 
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		/* Clear SuperSpeed descriptor pointers */
+		n = data->ss_desc_idx - UVC_SS_DESC_IDX;
+		memset(&cfg->ss_desc[UVC_SS_DESC_IDX], 0x00, sizeof(*cfg->ss_desc) * n);
+		data->ss_desc_idx = UVC_SS_DESC_IDX;
+	}
+
 	return 0;
 }
 
@@ -1212,7 +1258,7 @@ static union uvc_fmt_desc *uvc_new_fmt_desc(const struct device *dev)
 
 	LOG_DBG("Allocated format/frame descriptor %u (%p)", data->fmt_desc_idx, desc);
 
-	ret = uvc_assign_desc(dev, desc, true, true);
+	ret = uvc_assign_desc(dev, desc, true, true, true);
 	if (ret != 0) {
 		return NULL;
 	}
@@ -1537,20 +1583,32 @@ int uvc_device_enable(const struct device *const dev)
 
 	cfg->desc->if1_hdr.wTotalLength += cfg->desc->if1_color.bLength;
 
-	ret = uvc_assign_desc(dev, &cfg->desc->if1_color, true, true);
+	ret = uvc_assign_desc(dev, &cfg->desc->if1_color, true, true, true);
 	if (ret != 0) {
 		return ret;
 	}
 
-	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_fs, true, false);
+	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_fs, true, false, false);
 	if (ret != 0) {
 		return ret;
 	}
 
-	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_hs, false, true);
+	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_hs, false, true, false);
 	if (ret != 0) {
 		return ret;
 	}
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_ss, false, false, true);
+	if (ret != 0) {
+		return ret;
+	}
+
+	ret = uvc_assign_desc(dev, &cfg->desc->if1_ep_ss_comp, false, false, true);
+	if (ret != 0) {
+		return ret;
+	}
+#endif
 
 	cfg->desc->if1_hdr.wTotalLength = sys_cpu_to_le16(cfg->desc->if1_hdr.wTotalLength);
 
@@ -1667,7 +1725,7 @@ int uvc_device_add_format(const struct device *const dev, const struct video_for
 		if (data->last_pix_fmt != 0) {
 			cfg->desc->if1_hdr.wTotalLength += cfg->desc->if1_color.bLength;
 
-			ret = uvc_assign_desc(dev, &cfg->desc->if1_color, true, true);
+			ret = uvc_assign_desc(dev, &cfg->desc->if1_color, true, true, true);
 			if (ret != 0) {
 				return ret;
 			}
@@ -2108,6 +2166,42 @@ static int uvc_preinit(const struct device *dev)
 	return 0;
 }
 
+#define UVC_DEFINE_DESCRIPTOR_SS						\
+	.if1_ep_ss = {								\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x81,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024),			\
+		.bInterval = 0,							\
+	},									\
+										\
+	.if1_ep_ss_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(0),			\
+	},
+
+#define UVC_DEFINE_SS_DESC(n)							\
+struct usb_desc_header *uvc_ss_desc_##n[UVC_MAX_SS_DESC] = {			\
+	(struct usb_desc_header *) &uvc_desc_##n.iad,				\
+	(struct usb_desc_header *) &uvc_desc_##n.if0,				\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_hdr,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_ct,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_su,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_pu,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_xu,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if0_ot,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if1,				\
+	(struct usb_desc_header *) &uvc_desc_##n.if1_hdr,			\
+	/* More pointers are generated here at runtime */			\
+	(struct usb_desc_header *) &uvc_desc_##n.if1_ep_ss,			\
+	(struct usb_desc_header *) &uvc_desc_##n.if1_ep_ss_comp,		\
+	(struct usb_desc_header *) NULL,					\
+};
+
 #define UVC_DEFINE_DESCRIPTOR(n)						\
 static struct uvc_desc uvc_desc_##n = {						\
 	.iad = {								\
@@ -2267,6 +2361,7 @@ static struct uvc_desc uvc_desc_##n = {						\
 		.wMaxPacketSize = sys_cpu_to_le16(512),				\
 		.bInterval = 0,							\
 	},									\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED, (UVC_DEFINE_DESCRIPTOR_SS), ())	\
 };										\
 										\
 struct usb_desc_header *uvc_fs_desc_##n[UVC_MAX_FS_DESC] = {			\
@@ -2303,6 +2398,7 @@ struct usb_desc_header *uvc_hs_desc_##n[UVC_MAX_HS_DESC] = {			\
 
 #define USBD_VIDEO_DT_DEVICE_DEFINE(n)						\
 	UVC_DEFINE_DESCRIPTOR(n)						\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED, (UVC_DEFINE_SS_DESC(n)), ())	\
 										\
 	USBD_DEFINE_CLASS(uvc_c_data_##n, &uvc_class_api,			\
 			  (void *)DEVICE_DT_INST_GET(n), NULL);			\
@@ -2312,11 +2408,14 @@ struct usb_desc_header *uvc_hs_desc_##n[UVC_MAX_HS_DESC] = {			\
 		.desc = &uvc_desc_##n,						\
 		.fs_desc = uvc_fs_desc_##n,					\
 		.hs_desc = uvc_hs_desc_##n,					\
+		.ss_desc = COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,		\
+				       (uvc_ss_desc_##n), (NULL)),		\
 	};									\
 										\
 	struct uvc_data uvc_data_##n = {					\
 		.fs_desc_idx = UVC_FS_DESC_IDX,					\
 		.hs_desc_idx = UVC_HS_DESC_IDX,					\
+		.ss_desc_idx = UVC_SS_DESC_IDX,					\
 	};									\
 										\
 	DEVICE_DT_INST_DEFINE(n, uvc_preinit, NULL, &uvc_data_##n, &uvc_cfg_##n,\
