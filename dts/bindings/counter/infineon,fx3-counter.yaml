@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 counter on one complex GPIO structure (FX3 TRM 8.9,
+  10.23), running from the GPIO fast clock. reg is the structure's four
+  registers, 0xE0001000 + 16 * n for structure n (0-7); the structure drives
+  no pin. While this node is enabled the PWM driver refuses the GPIOs that
+  map to the structure (GPIO n, n + 8, n + 16, ...).
+
+  The counter has a top value and a top callback, but no alarm channels.
+
+compatible: "infineon,fx3-counter"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    required: true
+
+  interrupts:
+    required: true

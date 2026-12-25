@@ -55,7 +55,7 @@ struct cdc_ecm_notification {
 /*
  * Collection of descriptors used to assemble specific function descriptors.
  * This structure is used by CDC ECM implementation to update and fetch
- * properties at runtime. We currently support full and high speed.
+ * properties at runtime. We currently support full, high and SuperSpeed.
  */
 struct usbd_cdc_ecm_desc {
 	struct usb_association_descriptor iad;
@@ -75,6 +75,15 @@ struct usbd_cdc_ecm_desc {
 	struct usb_ep_descriptor if1_1_hs_in_ep;
 	struct usb_ep_descriptor if1_1_hs_out_ep;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	struct usb_ep_descriptor if0_ss_int_ep;
+	struct usb_ss_ep_companion_descriptor if0_ss_int_comp;
+	struct usb_ep_descriptor if1_1_ss_in_ep;
+	struct usb_ss_ep_companion_descriptor if1_1_ss_in_comp;
+	struct usb_ep_descriptor if1_1_ss_out_ep;
+	struct usb_ss_ep_companion_descriptor if1_1_ss_out_comp;
+#endif
+
 	struct usb_desc_header nil_desc;
 };
 
@@ -84,6 +93,7 @@ struct cdc_ecm_eth_data {
 	struct usbd_cdc_ecm_desc *const desc;
 	const struct usb_desc_header *const *const fs_desc;
 	const struct usb_desc_header *const *const hs_desc;
+	const struct usb_desc_header *const *const ss_desc;
 
 	struct net_if *iface;
 	uint8_t mac_addr[6];
@@ -106,6 +116,12 @@ static uint8_t cdc_ecm_get_int_in(struct usbd_class_data *const c_data)
 	struct cdc_ecm_eth_data *data = dev->data;
 	struct usbd_cdc_ecm_desc *desc = data->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_ss_int_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_hs_int_ep.bEndpointAddress;
@@ -121,6 +137,12 @@ static uint8_t cdc_ecm_get_bulk_in(struct usbd_class_data *const c_data)
 	struct cdc_ecm_eth_data *data = dev->data;
 	struct usbd_cdc_ecm_desc *desc = data->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if1_1_ss_in_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if1_1_hs_in_ep.bEndpointAddress;
@@ -132,6 +154,10 @@ static uint8_t cdc_ecm_get_bulk_in(struct usbd_class_data *const c_data)
 static uint16_t cdc_ecm_get_bulk_in_mps(struct usbd_class_data *const c_data)
 {
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
+
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return 1024U;
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -147,6 +173,12 @@ static uint8_t cdc_ecm_get_bulk_out(struct usbd_class_data *const c_data)
 	const struct device *dev = usbd_class_get_private(c_data);
 	struct cdc_ecm_eth_data *data = dev->data;
 	struct usbd_cdc_ecm_desc *desc = data->desc;
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if1_1_ss_out_ep.bEndpointAddress;
+	}
+#endif
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -487,6 +519,10 @@ static const void *usbd_cdc_ecm_get_desc(struct usbd_class_data *const c_data,
 	const struct device *dev = usbd_class_get_private(c_data);
 	struct cdc_ecm_eth_data *const data = dev->data;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		return data->ss_desc;
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return data->hs_desc;
 	}
@@ -664,6 +700,62 @@ static DEVICE_API(ethernet, cdc_ecm_eth_api) = {
 	.stop = cdc_ecm_iface_stop,
 };
 
+/*
+ * SuperSpeed endpoints, each followed by its companion (USB 3.2, 9.6.7):
+ * no bursts, and the interrupt endpoint has the high-speed interval.
+ */
+#define CDC_ECM_DEFINE_DESCRIPTOR_SS(n)						\
+	.if0_ss_int_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x81,					\
+		.bmAttributes = USB_EP_TYPE_INTERRUPT,				\
+		.wMaxPacketSize = sys_cpu_to_le16(CDC_ECM_EP_MPS_INT),		\
+		.bInterval = CDC_ECM_HS_INT_EP_INTERVAL,			\
+	},									\
+										\
+	.if0_ss_int_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = sys_cpu_to_le16(CDC_ECM_EP_MPS_INT),	\
+	},									\
+										\
+	.if1_1_ss_in_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x82,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),			\
+		.bInterval = 0,							\
+	},									\
+										\
+	.if1_1_ss_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = 0,						\
+	},									\
+										\
+	.if1_1_ss_out_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x01,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),			\
+		.bInterval = 0,							\
+	},									\
+										\
+	.if1_1_ss_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = 0,						\
+	},
+
 #define CDC_ECM_DEFINE_DESCRIPTOR(n)						\
 static struct usbd_cdc_ecm_desc cdc_ecm_desc_##n = {				\
 	.iad = {								\
@@ -793,6 +885,10 @@ static struct usbd_cdc_ecm_desc cdc_ecm_desc_##n = {				\
 		.bInterval = 0,							\
 	},									\
 										\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,					\
+		    (CDC_ECM_DEFINE_DESCRIPTOR_SS(n)),				\
+		    ())								\
+										\
 	.nil_desc = {								\
 		.bLength = 0,							\
 		.bDescriptorType = 0,						\
@@ -827,8 +923,29 @@ static struct usbd_cdc_ecm_desc cdc_ecm_desc_##n = {				\
 		(struct usb_desc_header *) &cdc_ecm_desc_##n.nil_desc,		\
 	}
 
+#define CDC_ECM_DEFINE_SS_DESC_HEADER(n)					\
+const static struct usb_desc_header *const cdc_ecm_ss_desc_##n[] = {		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.iad,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0_header,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0_union,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0_ecm,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0_ss_int_ep,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if0_ss_int_comp,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_0,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_1,			\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_1_ss_in_ep,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_1_ss_in_comp,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_1_ss_out_ep,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.if1_1_ss_out_comp,		\
+	(struct usb_desc_header *) &cdc_ecm_desc_##n.nil_desc,			\
+};
+
 #define USBD_CDC_ECM_DT_DEVICE_DEFINE(n)					\
 	CDC_ECM_DEFINE_DESCRIPTOR(n);						\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,					\
+		    (CDC_ECM_DEFINE_SS_DESC_HEADER(n)),				\
+		    ())								\
 	USBD_DESC_STRING_DEFINE(mac_desc_data_##n,				\
 				DT_INST_PROP(n, remote_mac_address),		\
 				USBD_DUT_STRING_INTERFACE);			\
@@ -845,6 +962,8 @@ static struct usbd_cdc_ecm_desc cdc_ecm_desc_##n = {				\
 		.desc = &cdc_ecm_desc_##n,					\
 		.fs_desc = cdc_ecm_fs_desc_##n,					\
 		.hs_desc = cdc_ecm_hs_desc_##n,					\
+		.ss_desc = COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,		\
+				       (cdc_ecm_ss_desc_##n,), (NULL,))		\
 	};									\
 										\
 	ETH_NET_DEVICE_DT_INST_DEFINE(n, usbd_cdc_ecm_preinit, NULL,		\

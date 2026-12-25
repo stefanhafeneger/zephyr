@@ -19,6 +19,7 @@
 #include "usbd_class.h"
 #include "usbd_class_api.h"
 #include "usbd_interface.h"
+#include "usbd_endpoint.h"
 #include "usbd_msg.h"
 
 #include <zephyr/logging/log.h>
@@ -133,6 +134,7 @@ static int sreq_set_configuration(struct usbd_context *const uds_ctx)
 		return -EPERM;
 	}
 
+	uds_ctx->fwake_armed = 0;
 	ret = usbd_config_set(uds_ctx, setup->wValue);
 	if (ret) {
 		LOG_ERR("Failed to set configuration %u, %d",
@@ -194,6 +196,68 @@ static void sreq_feature_halt_notify(struct usbd_context *const uds_ctx,
 	}
 }
 
+/*
+ * U1_ENABLE and U2_ENABLE allow the device to initiate U1 and U2 entry. They
+ * are defined for SuperSpeed devices in the Configured state only
+ * (USB 3.2, 9.4.1 and 9.4.9).
+ */
+static int sreq_feature_ux(struct usbd_context *const uds_ctx, const bool set)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+
+	if (uds_ctx->status.speed != USBD_SPEED_SS || !usbd_state_is_configured(uds_ctx)) {
+		return -ENOTSUP;
+	}
+
+	if (setup->wValue == USB_SFS_U1_ENABLE) {
+		uds_ctx->status.u1_enable = set;
+	} else {
+		uds_ctx->status.u2_enable = set;
+	}
+
+	LOG_DBG("%s feature U%u enable", set ? "Set" : "Clear",
+		setup->wValue == USB_SFS_U1_ENABLE ? 1U : 2U);
+
+	return 0;
+}
+
+/*
+ * SuperSpeed SET_FEATURE and CLEAR_FEATURE(FUNCTION_SUSPEND) to the first
+ * interface of a function: wIndex holds the interface in the lower byte
+ * and the suspend options (USB 3.2, Table 9-9) in the upper byte.
+ * Only the function remote wake enable is kept; the stack does not
+ * suspend single functions.
+ */
+static int sreq_function_suspend(struct usbd_context *const uds_ctx, const bool set)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+	struct usbd_config_node *cfg_nd = usbd_config_get_current(uds_ctx);
+	const uint8_t iface = setup->wIndex & 0xFFU;
+	struct usb_cfg_descriptor *cfg_desc;
+
+	if (usbd_bus_speed(uds_ctx) != USBD_SPEED_SS || cfg_nd == NULL) {
+		return -ENOTSUP;
+	}
+
+	cfg_desc = cfg_nd->desc;
+	if (iface >= MIN(cfg_desc->bNumInterfaces, 32U)) {
+		return -ENOTSUP;
+	}
+
+	if (set && (setup->wIndex & USB_SFS_FUNCTION_SUSPEND_RW) != 0U) {
+		if ((cfg_desc->bmAttributes & USB_SCD_REMOTE_WAKEUP) == 0U) {
+			return -ENOTSUP;
+		}
+
+		LOG_DBG("Function remote wake enabled, interface %u", iface);
+		uds_ctx->fwake_armed |= BIT(iface);
+	} else {
+		uds_ctx->fwake_armed &= ~BIT(iface);
+	}
+
+	return 0;
+}
+
 static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 {
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
@@ -224,6 +288,10 @@ static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 			LOG_DBG("Clear feature remote wakeup");
 			uds_ctx->status.rwup = false;
 		}
+
+		if (setup->wValue == USB_SFS_U1_ENABLE || setup->wValue == USB_SFS_U2_ENABLE) {
+			ret = sreq_feature_ux(uds_ctx, false);
+		}
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
 		if (setup->wValue == USB_SFS_ENDPOINT_HALT) {
@@ -237,6 +305,10 @@ static int sreq_clear_feature(struct usbd_context *const uds_ctx)
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
+		if (setup->wValue == USB_SFS_FUNCTION_SUSPEND) {
+			ret = sreq_function_suspend(uds_ctx, false);
+		}
+		break;
 	default:
 		break;
 	}
@@ -305,6 +377,10 @@ static int sreq_set_feature(struct usbd_context *const uds_ctx)
 			LOG_DBG("Set feature remote wakeup");
 			uds_ctx->status.rwup = true;
 		}
+
+		if (setup->wValue == USB_SFS_U1_ENABLE || setup->wValue == USB_SFS_U2_ENABLE) {
+			ret = sreq_feature_ux(uds_ctx, true);
+		}
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
 		if (setup->wValue == USB_SFS_ENDPOINT_HALT) {
@@ -318,11 +394,38 @@ static int sreq_set_feature(struct usbd_context *const uds_ctx)
 		}
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
+		if (setup->wValue == USB_SFS_FUNCTION_SUSPEND) {
+			ret = sreq_function_suspend(uds_ctx, true);
+		}
+		break;
 	default:
 		break;
 	}
 
 	return ret;
+}
+
+/*
+ * SET_SEL (with the six bytes of U1/U2 exit latencies) and SET_ISOCH_DELAY
+ * (USB 3.2, 9.4.12 and 9.4.11), sent at SuperSpeed. The stack does not
+ * use the values, as it does not schedule U1/U2 or isochronous timing.
+ */
+static int sreq_superspeed_timing(struct usbd_context *const uds_ctx)
+{
+	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
+	const uint16_t len = (setup->bRequest == USB_SREQ_SET_SEL) ? 6U : 0U;
+
+	if (setup->RequestType.recipient != USB_REQTYPE_RECIPIENT_DEVICE ||
+	    setup->wIndex != 0 || setup->wLength != len ||
+	    (setup->bRequest == USB_SREQ_SET_SEL && setup->wValue != 0)) {
+		return -ENOTSUP;
+	}
+
+	if (setup->bRequest == USB_SREQ_SET_SEL && usbd_state_is_default(uds_ctx)) {
+		return -EPERM;
+	}
+
+	return 0;
 }
 
 static int std_request_to_device(struct usbd_context *const uds_ctx,
@@ -346,6 +449,10 @@ static int std_request_to_device(struct usbd_context *const uds_ctx,
 		break;
 	case USB_SREQ_SET_FEATURE:
 		ret = sreq_set_feature(uds_ctx);
+		break;
+	case USB_SREQ_SET_SEL:
+	case USB_SREQ_SET_ISOCH_DELAY:
+		ret = sreq_superspeed_timing(uds_ctx);
 		break;
 	default:
 		ret = -ENOTSUP;
@@ -385,14 +492,31 @@ static struct net_buf *sreq_get_status(struct usbd_context *const uds_ctx)
 			   USB_GET_STATUS_REMOTE_WAKEUP : 0;
 		response |= uds_ctx->status.self_powered ?
 			    USB_GET_STATUS_SELF_POWERED : 0;
+		response |= uds_ctx->status.u1_enable ? USB_GET_STATUS_U1_ENABLE : 0;
+		response |= uds_ctx->status.u2_enable ? USB_GET_STATUS_U2_ENABLE : 0;
 		break;
 	case USB_REQTYPE_RECIPIENT_ENDPOINT:
 		response = usbd_ep_is_halted(uds_ctx, ep) ? BIT(0) : 0;
 		break;
 	case USB_REQTYPE_RECIPIENT_INTERFACE:
-		/* Response is always reset to zero.
+		/*
+		 * Zero at USB 2.0. At SuperSpeed, function remote wake
+		 * capable and enabled (USB 3.2, Figure 9-5).
 		 * TODO: add check if interface exist?
 		 */
+		if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS &&
+		    usbd_config_get_current(uds_ctx) != NULL) {
+			struct usb_cfg_descriptor *cfg_desc =
+				usbd_config_get_current(uds_ctx)->desc;
+			const uint8_t iface = setup->wIndex & 0xFFU;
+
+			if ((cfg_desc->bmAttributes & USB_SCD_REMOTE_WAKEUP) != 0U) {
+				response = USB_GET_STATUS_FUNCTION_RW_CAP;
+			}
+			if (iface < 32U && (uds_ctx->fwake_armed & BIT(iface)) != 0U) {
+				response |= USB_GET_STATUS_FUNCTION_RW;
+			}
+		}
 		break;
 	default:
 		break;
@@ -432,8 +556,13 @@ static struct net_buf *sreq_get_desc_cfg(struct usbd_context *const uds_ctx,
 	 * controller (or stack) does not support high speed, respond with
 	 * an error.
 	 */
-	if (other_cfg && !(USBD_SUPPORTS_HIGH_SPEED &&
-	    (usbd_caps_speed(uds_ctx) == USBD_SPEED_HS))) {
+	if (other_cfg &&
+	    !(USBD_SUPPORTS_HIGH_SPEED && (usbd_caps_speed(uds_ctx) >= USBD_SPEED_HS))) {
+		return NULL;
+	}
+
+	/* There is no other speed configuration at SuperSpeed */
+	if (other_cfg && speed == USBD_SPEED_SS) {
 		return NULL;
 	}
 
@@ -592,6 +721,9 @@ static struct net_buf *sreq_get_desc_dev(struct usbd_context *const uds_ctx)
 	case USBD_SPEED_HS:
 		head = uds_ctx->hs_desc;
 		break;
+	case USBD_SPEED_SS:
+		head = uds_ctx->ss_desc;
+		break;
 	default:
 		return NULL;
 	}
@@ -667,8 +799,12 @@ static struct net_buf *sreq_get_dev_qualifier(struct usbd_context *const uds_ctx
 	 * If the Device Qualifier descriptor is requested and the controller
 	 * does not support high speed, respond with an error.
 	 */
-	if (!USBD_SUPPORTS_HIGH_SPEED ||
-	    usbd_caps_speed(uds_ctx) != USBD_SPEED_HS) {
+	if (!USBD_SUPPORTS_HIGH_SPEED || usbd_caps_speed(uds_ctx) < USBD_SPEED_HS) {
+		return NULL;
+	}
+
+	/* USB 3.2, 9.6.2: not requested at SuperSpeed */
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
 		return NULL;
 	}
 
@@ -696,6 +832,23 @@ static struct net_buf *sreq_get_dev_qualifier(struct usbd_context *const uds_ctx
 	return buf;
 }
 
+/*
+ * A SuperSpeed capable device has a SuperSpeed USB device capability in
+ * its BOS at every speed (USB 3.2, 9.6.2.2), which the stack adds after
+ * the application's capabilities. The exit latencies are the largest
+ * allowed.
+ */
+static const struct usb_bos_capability_superspeed_usb bos_cap_ss = {
+	.bLength = sizeof(struct usb_bos_capability_superspeed_usb),
+	.bDescriptorType = USB_DESC_DEVICE_CAPABILITY,
+	.bDevCapabilityType = USB_BOS_CAPABILITY_SUPERSPEED_USB,
+	.bmAttributes = 0,
+	.wSpeedsSupported = sys_cpu_to_le16(BIT(1) | BIT(2) | BIT(3)),
+	.bFunctionalitySupport = 1,
+	.bU1DevExitLat = 10,
+	.wU2DevExitLat = sys_cpu_to_le16(2047),
+};
+
 static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 			       struct usb_bos_descriptor *const root)
 {
@@ -705,6 +858,11 @@ static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 	root->bDescriptorType = USB_DESC_BOS;
 	root->wTotalLength = root->bLength;
 	root->bNumDeviceCaps = 0;
+
+	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
+		root->wTotalLength += bos_cap_ss.bLength;
+		root->bNumDeviceCaps++;
+	}
 
 	SYS_DLIST_FOR_EACH_CONTAINER(&uds_ctx->descriptors, desc_nd, node) {
 		if (desc_nd->bDescriptorType == USB_DESC_BOS) {
@@ -733,6 +891,9 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 		break;
 	case USBD_SPEED_HS:
 		dev_dsc = uds_ctx->hs_desc;
+		break;
+	case USBD_SPEED_SS:
+		dev_dsc = uds_ctx->ss_desc;
 		break;
 	default:
 		return NULL;
@@ -773,9 +934,13 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 
 			len -= MIN(len, desc_nd->bLength);
 			if (len == 0) {
-				break;
+				return buf;
 			}
 		}
+	}
+
+	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
+		net_buf_add_mem(buf, &bos_cap_ss, MIN(len, bos_cap_ss.bLength));
 	}
 
 	return buf;

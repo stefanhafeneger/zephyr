@@ -1,0 +1,11 @@
+# Infineon EZ-USB FX3 pin control
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config PINCTRL_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 pin control driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_PINCTRL_ENABLED
+	help
+	  Selects the functions of the FX3 serial peripheral pins (GPIO46-57)
+	  through GCTL_IOMATRIX.

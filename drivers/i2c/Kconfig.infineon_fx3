@@ -1,0 +1,13 @@
+# Infineon EZ-USB FX3 I2C
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config I2C_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 I2C driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_I2C_ENABLED
+	select DMA if $(dt_compat_any_has_prop,$(DT_COMPAT_INFINEON_FX3_I2C),dmas)
+	help
+	  Driver for the EZ-USB FX3 I2C controller (interrupt-driven): data
+	  phases of 16 bytes or more through the DMA sockets when the
+	  devicetree node has dmas, else register mode.

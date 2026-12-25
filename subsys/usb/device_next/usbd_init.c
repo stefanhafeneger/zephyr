@@ -19,13 +19,27 @@ LOG_MODULE_REGISTER(usbd_init, CONFIG_USBD_LOG_LEVEL);
 
 /* TODO: Allow to disable automatic assignment of endpoint features */
 
-/* Assign endpoint address and update wMaxPacketSize */
-static int assign_ep_addr(const struct device *dev,
-			  struct usb_ep_descriptor *const ed,
-			  uint32_t *const config_ep_bm,
+/*
+ * Assign endpoint address and update wMaxPacketSize. At SuperSpeed the
+ * controller is also asked for the burst and Mult of the companion
+ * descriptor comp.
+ */
+static int assign_ep_addr(const struct device *dev, struct usb_ep_descriptor *const ed,
+			  const struct usb_ss_ep_companion_descriptor *const comp,
+			  const enum usbd_speed speed, uint32_t *const config_ep_bm,
 			  uint32_t *const class_ep_bm)
 {
+	uint8_t burst = 0U, ss_attributes = 0U;
 	int ret = -ENODEV;
+
+	if (speed == USBD_SPEED_SS) {
+		ret = usbd_ep_ss_burst(ed, comp, &burst, &ss_attributes);
+		if (ret) {
+			return ret;
+		}
+
+		ret = -ENODEV;
+	}
 
 	for (unsigned int idx = 1; idx < 16U; idx++) {
 		uint16_t mps = sys_le16_to_cpu(ed->wMaxPacketSize);
@@ -42,10 +56,12 @@ static int assign_ep_addr(const struct device *dev,
 			continue;
 		}
 
-
-		ret = udc_ep_try_config(dev, ep,
-					ed->bmAttributes, &mps,
-					ed->bInterval);
+		if (speed == USBD_SPEED_SS) {
+			ret = udc_ep_try_config_ss(dev, ep, ed->bmAttributes, &mps, ed->bInterval,
+						   burst, ss_attributes);
+		} else {
+			ret = udc_ep_try_config(dev, ep, ed->bmAttributes, &mps, ed->bInterval);
+		}
 
 		if (ret == 0) {
 			LOG_DBG("ep 0x%02x -> 0x%02x", ed->bEndpointAddress, ep);
@@ -153,9 +169,17 @@ static int init_configuration_inst(struct usbd_context *const uds_ctx,
 		}
 
 		if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
+			const struct usb_ss_ep_companion_descriptor *comp = NULL;
+
 			ed = (struct usb_ep_descriptor *)(*dhp);
-			ret = assign_ep_addr(uds_ctx->dev, ed,
-					     config_ep_bm, &class_ep_bm);
+			/* USB 3.2, 9.6.7: the companion follows its endpoint */
+			if (dhp[1] != NULL &&
+			    dhp[1]->bDescriptorType == USB_DESC_SS_ENDPOINT_COMPANION) {
+				comp = (const void *)dhp[1];
+			}
+
+			ret = assign_ep_addr(uds_ctx->dev, ed, comp, speed, config_ep_bm,
+					     &class_ep_bm);
 			if (ret) {
 				return ret;
 			}
@@ -260,11 +284,56 @@ static void usbd_init_update_fs_mps0(struct usbd_context *const uds_ctx)
 	}
 }
 
+/*
+ * A SuperSpeed device operating in one of the USB 2.0 modes reports version
+ * 2.1 (USB 3.2, 9.6.1), so that the host reads the BOS descriptor, which
+ * names its SuperSpeed capability.
+ */
+static void usbd_init_update_usb2_bcd(struct usbd_context *const uds_ctx)
+{
+	struct usb_device_descriptor *const descs[] = {uds_ctx->fs_desc, uds_ctx->hs_desc};
+
+	if (usbd_caps_speed(uds_ctx) != USBD_SPEED_SS) {
+		return;
+	}
+
+	ARRAY_FOR_EACH(descs, i) {
+		if (sys_le16_to_cpu(descs[i]->bcdUSB) < USB_SRN_2_1) {
+			descs[i]->bcdUSB = sys_cpu_to_le16(USB_SRN_2_1);
+		}
+	}
+}
+
 int usbd_init_configurations(struct usbd_context *const uds_ctx)
 {
 	struct usbd_config_node *cfg_nd;
 
 	usbd_init_update_fs_mps0(uds_ctx);
+
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		usbd_init_update_usb2_bcd(uds_ctx);
+	}
+
+	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS && sys_slist_is_empty(&uds_ctx->ss_configs)) {
+		LOG_ERR("SuperSpeed controller without SuperSpeed configuration");
+		return -EINVAL;
+	}
+
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		SYS_SLIST_FOR_EACH_CONTAINER(&uds_ctx->ss_configs, cfg_nd, node) {
+			int ret;
+
+			ret = init_configuration(uds_ctx, USBD_SPEED_SS, cfg_nd);
+			if (ret) {
+				LOG_ERR("Failed to init SS configuration %u",
+					usbd_config_get_value(cfg_nd));
+				return ret;
+			}
+
+			LOG_DBG("SS bNumConfigurations %u",
+				usbd_get_num_configs(uds_ctx, USBD_SPEED_SS));
+		}
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED) {
 		SYS_SLIST_FOR_EACH_CONTAINER(&uds_ctx->hs_configs, cfg_nd, node) {

@@ -1,0 +1,271 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Infineon (Cypress) EZ-USB FX3 (CYUSB301x)
+ *
+ * Memory map: FX3 Technical Reference Manual (001-76074 Rev. *F), Figure 3-2.
+ */
+
+#include <mem.h>
+#include <zephyr/dt-bindings/clock/infineon_fx3_clock.h>
+#include <arm/armv5.dtsi>
+
+/ {
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,arm926ej-s";
+			reg = <0>;
+			cpu-power-states = <&suspend>;
+		};
+
+		/*
+		 * Suspend (L1, TRM 4.3.2): PLLs off. Without a 32 kHz clock input
+		 * the system timer stops in it, so the SoC locks it out of the PM
+		 * policy: it is entered only with pm_state_force(), and woken by
+		 * the sources set with fx3_pm_wakeup_set() (soc/infineon/fx3).
+		 * Latency and residency are guesses.
+		 */
+		power-states {
+			suspend: suspend {
+				compatible = "zephyr,power-state";
+				power-state-name = "suspend-to-idle";
+				min-residency-us = <10000>;
+				exit-latency-us = <1000>;
+			};
+		};
+	};
+
+	clocks {
+		/* Reference clock: the FX3 supports only 19.2 MHz (TRM 10.4.11). */
+		osc: osc {
+			compatible = "fixed-clock";
+			clock-frequency = <19200000>;
+			#clock-cells = <0>;
+		};
+	};
+
+	soc {
+		interrupt-parent = <&vic>;
+
+		/* PL192 VIC: TRM 10.3. Sources 0-21 are used (SDK cyu3vic.h). */
+		vic: interrupt-controller@fffff000 {
+			compatible = "arm,pl192-vic";
+			reg = <0xfffff000 0x1000>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+		};
+
+		/* 16 KB instruction TCM: exception vectors and ISR code. Not usable for DMA. */
+		itcm: memory@0 {
+			compatible = "zephyr,memory-region", "mmio-sram";
+			reg = <0x00000000 DT_SIZE_K(16)>;
+			zephyr,memory-region = "ITCM";
+		};
+
+		/* 8 KB data TCM: stacks and ISR data. Not usable for DMA. */
+		dtcm: memory@10000000 {
+			compatible = "zephyr,memory-region", "mmio-sram";
+			reg = <0x10000000 DT_SIZE_K(8)>;
+			zephyr,memory-region = "DTCM";
+		};
+
+		/*
+		 * System RAM. The first 12 KB (0x40000000-0x40002FFF) hold the hardware's
+		 * DMA descriptors, so Zephyr gets the rest. The size is set per part.
+		 */
+		sram0: memory@40003000 {
+			compatible = "mmio-sram";
+		};
+
+		/* Pin functions, pulls and drive strength: GCTL_IOMATRIX to GCTL_WPD_CFG,
+		 * TRM 10.4.1-10.4.6.
+		 */
+		pinctrl: pin-controller@e0051008 {
+			compatible = "infineon,fx3-pinctrl";
+			reg = <0xe0051008 0x28>;
+		};
+
+		/* Peripheral clocks: GCTL clock registers, TRM 10.4.11-10.4.20. */
+		gctl_clk: clock-controller@e0052000 {
+			compatible = "infineon,fx3-clock";
+			reg = <0xe0052000 0x40>;
+			clocks = <&osc>;
+			#clock-cells = <1>;
+		};
+
+		/* System timer: GCTL watchdog timer 0, TRM 10.5.5/10.5.6. */
+		timer0: timer@e0050014 {
+			compatible = "infineon,fx3-timer";
+			reg = <0xe0050014 0x8>;
+			interrupts = <4 0>;
+			clocks = <&osc>;
+		};
+
+		/* Watchdog: GCTL watchdog timer 1, TRM 10.5.5/10.5.7. CS is shared with timer0. */
+		wdt0: watchdog@e005001c {
+			compatible = "infineon,fx3-watchdog";
+			reg = <0xe005001c 0x4>, <0xe0050014 0x4>;
+			reg-names = "counter", "cs";
+			clocks = <&osc>;
+		};
+
+		/* Complex GPIO PIN structures 0-7 as PWM: TRM 8.9, 10.23. Channel = GPIO number. */
+		pwm0: pwm@e0001000 {
+			compatible = "infineon,fx3-pwm";
+			reg = <0xe0001000 0x80>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			#pwm-cells = <3>;
+			status = "disabled";
+		};
+
+		/* Complex GPIO structure 7 as a counter: TRM 8.9.2, 10.23. */
+		counter0: counter@e0001070 {
+			compatible = "infineon,fx3-counter";
+			reg = <0xe0001070 0x10>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
+		/* Simple GPIO: GPIO_SIMPLE registers, TRM 10.22.1. GPIO0-60. */
+		gpio0: gpio@e0001100 {
+			compatible = "infineon,fx3-gpio";
+			reg = <0xe0001100 0x80>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <32>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
+		gpio1: gpio@e0001180 {
+			compatible = "infineon,fx3-gpio";
+			reg = <0xe0001180 0x74>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			ngpios = <29>;
+			interrupts = <19 0>;
+			clocks = <&gctl_clk FX3_CLK_GPIO_FAST>;
+			status = "disabled";
+		};
+
+		/* LPP I2C: TRM 10.19 (0xE0000400-0xE00007FF), VIC source 15. */
+		i2c0: i2c@e0000400 {
+			compatible = "infineon,fx3-i2c";
+			reg = <0xe0000400 0x400>;
+			interrupts = <15 0>;
+			clocks = <&gctl_clk FX3_CLK_I2C>;
+			dmas = <&lpp_dma 2>, <&lpp_dma 5>;
+			dma-names = "tx", "rx";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * LPP DMA adapter: socket registers TRM 10.25 (0xE0008000, 0x80 per
+		 * socket), adapter registers 10.26 (0xE000FF00); VIC source 20
+		 * (Table 5-4). Channel = socket, fixed per peripheral (Table 5-2).
+		 */
+		lpp_dma: dma-controller@e0008000 {
+			compatible = "infineon,fx3-dma";
+			reg = <0xe0008000 0x8000>;
+			interrupts = <20 0>;
+			dma-channels = <8>;
+			#dma-cells = <1>;
+		};
+
+		/* LPP I2S: TRM 10.18 (0xE0000000-0xE00003FF), VIC source 16. */
+		i2s0: i2s@e0000000 {
+			compatible = "infineon,fx3-i2s";
+			reg = <0xe0000000 0x400>;
+			interrupts = <16 0>;
+			clocks = <&gctl_clk FX3_CLK_I2S>;
+			dmas = <&lpp_dma 0>, <&lpp_dma 1>;
+			dma-names = "tx_left", "tx_right";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
+		 * PIB block with GPIF II: TRM 10.6-10.7 (PIB_CONFIG 0xE0010000,
+		 * GPIF 0xE0014000, waveforms 0xE0015000-0xE0016FFF, PIB_POWER
+		 * 0xE0017F04), VIC sources 6 (GPIF_DMA) and 7 (GPIF_CORE).
+		 */
+		/*
+		 * GPIF II (PIB) DMA adapter: sockets at 0xE0018000 (pib_regs.h),
+		 * VIC source 6 GPIF_DMA (Table 5-4); 32 sockets (Table 5-2).
+		 */
+		pib_dma: dma-controller@e0018000 {
+			compatible = "infineon,fx3-pib-dma";
+			reg = <0xe0018000 0x8000>;
+			interrupts = <6 0>;
+			dma-channels = <32>;
+			#dma-cells = <1>;
+			status = "disabled";
+		};
+
+		gpif: gpif@e0010000 {
+			compatible = "infineon,fx3-gpif";
+			reg = <0xe0010000 0x8000>;
+			interrupts = <6 0>, <7 0>;
+			clocks = <&gctl_clk FX3_CLK_PIB>;
+			status = "disabled";
+
+			/* P-Port mailboxes (PIB_RD/WR_MAILBOX), in P-Port mode */
+			pp_mbox: mbox {
+				compatible = "infineon,fx3-mbox";
+				#mbox-cells = <1>;
+				status = "disabled";
+			};
+		};
+
+		/*
+		 * USB device controller: UIB registers and egress sockets at
+		 * 0xE0030000 (TRM 10.9-10.13, sockets at 0xE0038000), ingress
+		 * sockets at 0xE0048000 (UIBIN); VIC sources 8 USB_DMA, 9
+		 * USB_CORE and 21 GCTL_POWER for VBUS (TRM interrupt sources
+		 * table). 16 endpoints per direction (TRM 6.4).
+		 */
+		zephyr_udc0: usbd@e0030000 {
+			compatible = "infineon,fx3-udc";
+			reg = <0xe0030000 0x10000>, <0xe0040000 0x10000>;
+			interrupts = <8 0>, <9 0>, <21 0>;
+			num-bidir-endpoints = <16>;
+			maximum-speed = "high-speed";
+			status = "disabled";
+		};
+
+		/* LPP SPI: TRM 10.21 (0xE0000C00-0xE0000FFF), VIC source 17. */
+		spi0: spi@e0000c00 {
+			compatible = "infineon,fx3-spi";
+			reg = <0xe0000c00 0x400>;
+			interrupts = <17 0>;
+			clocks = <&gctl_clk FX3_CLK_SPI>;
+			dmas = <&lpp_dma 4>, <&lpp_dma 7>;
+			dma-names = "tx", "rx";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/* LPP UART: TRM 10.20 (0xE0000800-0xE0000BFF). */
+		uart0: serial@e0000800 {
+			compatible = "infineon,fx3-uart";
+			reg = <0xe0000800 0x400>;
+			interrupts = <18 0>;
+			clocks = <&gctl_clk FX3_CLK_UART>;
+			dmas = <&lpp_dma 3>, <&lpp_dma 6>;
+			dma-names = "tx", "rx";
+			status = "disabled";
+		};
+	};
+};

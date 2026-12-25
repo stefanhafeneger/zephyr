@@ -56,6 +56,8 @@ enum usbd_msg_type {
 	USBD_MSG_DFU_APP_DETACH,
 	/** USB DFU class download completed */
 	USBD_MSG_DFU_DOWNLOAD_COMPLETED,
+	/** SuperSpeed link power state changed, status is enum usbd_ss_link_state */
+	USBD_MSG_SS_LINK_STATE,
 	/** Maximum number of message types */
 	USBD_MSG_MAX_NUMBER,
 };
@@ -76,6 +78,7 @@ static const char *const usbd_msg_type_list[] = {
 	"CDC ACM control line state",
 	"DFU detach request",
 	"DFU download completed",
+	"SuperSpeed link state",
 };
 
 BUILD_ASSERT(ARRAY_SIZE(usbd_msg_type_list) == USBD_MSG_MAX_NUMBER,

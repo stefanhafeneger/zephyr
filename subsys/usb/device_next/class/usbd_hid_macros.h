@@ -165,6 +165,61 @@
 	(sys_cpu_to_le16(USB_TPL_TO_MPS(DT_INST_PROP(n, in_report_size)))),	\
 	(sys_cpu_to_le16(MIN(DT_INST_PROP(n, in_report_size), 64U))))
 
+/*
+ * SuperSpeed interrupt endpoints (USB 3.2 4.4.7.1, 9.6.7): a packet of up to
+ * 1024 bytes, or bursts of up to three 1024-byte packets. As at high speed,
+ * the default interface is limited to 64 bytes.
+ */
+#define HID_SS_EP_MPS(size, alt)						\
+	sys_cpu_to_le16(COND_CODE_1(alt, (MIN(size, 1024U)), (MIN(size, 64U))))
+
+#define HID_SS_EP_BURST(size, alt)						\
+	COND_CODE_1(alt, (DIV_ROUND_UP(size, 1024U) - 1U), (0U))
+
+#define HID_SS_EP_BYTES(size, alt)						\
+	sys_cpu_to_le16(COND_CODE_1(alt, (size), (MIN(size, 64U))))
+
+#define HID_SS_EP_COMP_DEFINE(size, alt)					\
+	{									\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = HID_SS_EP_BURST(size, alt),			\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = HID_SS_EP_BYTES(size, alt),		\
+	}
+
+#define HID_SS_IN_EP_DEFINE(n, alt)						\
+	{									\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x81,					\
+		.bmAttributes = USB_EP_TYPE_INTERRUPT,				\
+		.wMaxPacketSize = HID_SS_EP_MPS(DT_INST_PROP(n, in_report_size), alt), \
+		.bInterval = HID_IN_EP_INTERVAL(n, 1),				\
+	}
+
+#define HID_SS_IN_COMP_DEFINE(n, alt)						\
+	HID_SS_EP_COMP_DEFINE(DT_INST_PROP(n, in_report_size), alt)
+
+#define HID_SS_OUT_EP_DEFINE(n, alt)						\
+	{									\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x01,					\
+		.bmAttributes = USB_EP_TYPE_INTERRUPT,				\
+		.wMaxPacketSize = HID_SS_EP_MPS(DT_INST_PROP(n, out_report_size), alt), \
+		.bInterval = HID_OUT_EP_INTERVAL(n, 1),				\
+	}
+
+#define HID_SS_OUT_EP_DEFINE_OR_ZERO(n, alt)					\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
+		    (HID_SS_OUT_EP_DEFINE(n, alt)), ({0}))
+
+#define HID_SS_OUT_COMP_DEFINE_OR_ZERO(n, alt)					\
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, out_report_size),			\
+		    (HID_SS_EP_COMP_DEFINE(DT_INST_PROP(n, out_report_size), alt)), \
+		    ({0}))
+
 #define HID_OUT_EP_DEFINE(n, hs, alt)						\
 	{									\
 		.bLength = sizeof(struct usb_ep_descriptor),			\

@@ -1,0 +1,14 @@
+# Infineon EZ-USB FX3 SPI
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config SPI_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 SPI driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_SPI_ENABLED
+	select PINCTRL
+	select DMA if $(dt_compat_any_has_prop,$(DT_COMPAT_INFINEON_FX3_SPI),dmas)
+	help
+	  Driver for the EZ-USB FX3 SPI controller (controller mode,
+	  interrupt-driven): through the DMA sockets for 8-bit words when the
+	  devicetree node has dmas, else register mode.

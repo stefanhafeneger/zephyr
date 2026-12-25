@@ -222,6 +222,12 @@ usbd_class_node_get(const char *name, const enum usbd_speed speed)
 				return c_nd;
 			}
 		}
+	} else if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		STRUCT_SECTION_FOREACH_ALTERNATE(usbd_class_ss, usbd_class_node, c_nd) {
+			if (strcmp(name, c_nd->c_data->name) == 0) {
+				return c_nd;
+			}
+		}
 	}
 
 	LOG_ERR("USB device class %s not found", name);
@@ -311,6 +317,35 @@ static bool usbd_class_data_is_registered(const struct usbd_class_data *const c_
 	return false;
 }
 
+/*
+ * At SuperSpeed every endpoint descriptor is followed by its companion
+ * descriptor (USB 3.2, 9.6.7). A class without them has no SuperSpeed
+ * descriptors and must not be used at SuperSpeed.
+ */
+static bool class_has_ss_desc(struct usbd_class_data *const c_data)
+{
+	struct usb_desc_header *const *dhp;
+
+	dhp = usbd_class_get_desc(c_data, USBD_SPEED_SS);
+	if (dhp == NULL) {
+		return false;
+	}
+
+	while (*dhp != NULL && (*dhp)->bLength != 0) {
+		if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT) {
+			if (dhp[1] == NULL ||
+			    dhp[1]->bDescriptorType != USB_DESC_SS_ENDPOINT_COMPANION) {
+				return false;
+			}
+		}
+
+		dhp++;
+	}
+
+	/* A class without endpoints is the same at every speed. */
+	return true;
+}
+
 int usbd_register_class(struct usbd_context *const uds_ctx,
 			const char *name,
 			const enum usbd_speed speed, const uint8_t cfg)
@@ -333,6 +368,12 @@ int usbd_register_class(struct usbd_context *const uds_ctx,
 	}
 
 	c_data = c_nd->c_data;
+
+	if (speed == USBD_SPEED_SS && !class_has_ss_desc(c_data)) {
+		LOG_ERR("Class %s has no SuperSpeed descriptors", c_data->name);
+		ret = -ENOTSUP;
+		goto register_class_error;
+	}
 
 	/* TODO: does it still need to be atomic ? */
 	if (atomic_test_bit(&c_nd->state, USBD_CCTX_REGISTERED)) {
@@ -376,6 +417,23 @@ int usbd_register_all_classes(struct usbd_context *const uds_ctx,
 			      const char *const blocklist[])
 {
 	int ret;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		STRUCT_SECTION_FOREACH_ALTERNATE(usbd_class_ss, usbd_class_node, c_nd) {
+			if (blocklist != NULL && is_blocklisted(c_nd, blocklist)) {
+				continue;
+			}
+
+			ret = usbd_register_class(uds_ctx, c_nd->c_data->name, speed, cfg);
+			if (ret) {
+				LOG_ERR("Failed to register %s to SS configuration %u",
+					c_nd->c_data->name, cfg);
+				return ret;
+			}
+		}
+
+		return 0;
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		STRUCT_SECTION_FOREACH_ALTERNATE(usbd_class_hs, usbd_class_node, c_nd) {
@@ -458,6 +516,19 @@ int usbd_unregister_all_classes(struct usbd_context *const uds_ctx,
 				const enum usbd_speed speed, const uint8_t cfg)
 {
 	int ret;
+
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		STRUCT_SECTION_FOREACH_ALTERNATE(usbd_class_ss, usbd_class_node, c_nd) {
+			ret = usbd_unregister_class(uds_ctx, c_nd->c_data->name, speed, cfg);
+			if (ret) {
+				LOG_ERR("Failed to unregister %s to SS configuration %u",
+					c_nd->c_data->name, cfg);
+				return ret;
+			}
+		}
+
+		return 0;
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		STRUCT_SECTION_FOREACH_ALTERNATE(usbd_class_hs, usbd_class_node, c_nd) {

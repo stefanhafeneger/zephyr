@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config PWM_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 complex GPIO PWM driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_PWM_ENABLED
+	select SOC_INFINEON_FX3_GPIO_IRQ if PWM_CAPTURE
+	help
+	  PWM output on the EZ-USB FX3's complex GPIOs: up to eight pins, one
+	  per GPIO number modulo 8, timed from the GPIO fast clock, with
+	  period and pulse capture (PWM_CAPTURE).

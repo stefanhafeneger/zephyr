@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 watchdog: GCTL watchdog timer 1 in reset mode.
+
+  The "cs" register (GCTL_WATCHDOG_CS) is shared with watchdog timer 0, the
+  system timer; "counter" is GCTL_WATCHDOG_TIMER1. clocks is the reference
+  clock the backup 32 kHz clock is derived from.
+
+compatible: "infineon,fx3-watchdog"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  reg-names:
+    required: true
+
+  clocks:
+    required: true

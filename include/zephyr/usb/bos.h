@@ -44,9 +44,31 @@ struct usb_bos_descriptor {
 enum usb_bos_capability_types {
 	/** USB 2.0 Extension capability. */
 	USB_BOS_CAPABILITY_EXTENSION = 0x02,
+	/** SuperSpeed USB device capability. */
+	USB_BOS_CAPABILITY_SUPERSPEED_USB = 0x03,
 	/** Platform-specific capability (e.g., WebUSB, MS OS). */
 	USB_BOS_CAPABILITY_PLATFORM = 0x05,
 };
+
+/** SuperSpeed USB device capability descriptor (USB 3.2, 9.6.2.2) */
+struct usb_bos_capability_superspeed_usb {
+	/** Size of this descriptor in bytes (10). */
+	uint8_t bLength;
+	/** Descriptor type. Must be set to @c USB_DESC_DEVICE_CAPABILITY. */
+	uint8_t bDescriptorType;
+	/** Must be @ref USB_BOS_CAPABILITY_SUPERSPEED_USB. */
+	uint8_t bDevCapabilityType;
+	/** Bit 1: Latency Tolerance Messages capable. */
+	uint8_t bmAttributes;
+	/** Speeds supported: bit 0 low, 1 full, 2 high, 3 Gen 1 (5 Gb/s). */
+	uint16_t wSpeedsSupported;
+	/** Lowest speed at which all functionality is available. */
+	uint8_t bFunctionalitySupport;
+	/** U1 device exit latency, in microseconds (at most 10). */
+	uint8_t bU1DevExitLat;
+	/** U2 device exit latency, in microseconds (at most 2047). */
+	uint16_t wU2DevExitLat;
+} __packed;
 
 /**
  * BOS USB 2.0 extension capability descriptor

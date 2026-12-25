@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+board:
+  name: cyusb3kit_003
+  full_name: EZ-USB FX3 SuperSpeed Explorer Kit (CYUSB3KIT-003)
+  vendor: infineon
+  socs:
+    - name: cyusb3014

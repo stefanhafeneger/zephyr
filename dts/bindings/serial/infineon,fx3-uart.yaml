@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: Infineon EZ-USB FX3 UART (LPP block)
+
+compatible: "infineon,fx3-uart"
+
+include: [uart-controller.yaml, pinctrl-device.yaml]
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  current-speed:
+    required: true
+
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true
+
+  dmas:
+    description: |
+      Egress and ingress sockets of the serial-peripheral DMA adapter
+      (sockets 3 and 6), for the asynchronous API.
+
+  dma-names:
+    description: '"tx", "rx"'

@@ -6,6 +6,7 @@
 config CPU_AARCH32_ARM9
 	bool
 	select CPU_ARM9
+	select ATOMIC_OPERATIONS_C
 	select HAS_FLASH_LOAD_OFFSET
 	select USE_SWITCH
 	select USE_SWITCH_SUPPORTED

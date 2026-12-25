@@ -24,6 +24,8 @@ static sys_slist_t *usbd_configs(struct usbd_context *uds_ctx,
 		return &uds_ctx->fs_configs;
 	case USBD_SPEED_HS:
 		return &uds_ctx->hs_configs;
+	case USBD_SPEED_SS:
+		return &uds_ctx->ss_configs;
 	default:
 		return NULL;
 	}
@@ -279,6 +281,18 @@ int usbd_add_configuration(struct usbd_context *const uds_ctx,
 		goto add_configuration_exit;
 	}
 
+	if (speed == USBD_SPEED_SS && !USBD_SUPPORTS_SUPER_SPEED) {
+		LOG_ERR("Stack was compiled without SuperSpeed support");
+		ret = -ENOTSUP;
+		goto add_configuration_exit;
+	}
+
+	if (speed == USBD_SPEED_SS && usbd_caps_speed(uds_ctx) != USBD_SPEED_SS) {
+		LOG_ERR("Controller doesn't support SuperSpeed");
+		ret = -ENOTSUP;
+		goto add_configuration_exit;
+	}
+
 	if (desc->bmAttributes & USB_SCD_REMOTE_WAKEUP) {
 		struct udc_device_caps caps = udc_caps(uds_ctx->dev);
 
@@ -290,29 +304,27 @@ int usbd_add_configuration(struct usbd_context *const uds_ctx,
 	}
 
 	configs = usbd_configs(uds_ctx, speed);
-	switch (speed) {
-	case USBD_SPEED_HS:
-		SYS_SLIST_FOR_EACH_NODE(&uds_ctx->fs_configs, node) {
-			if (node == &cfg_nd->node) {
-				LOG_ERR("HS config already on FS list");
-				ret = -EINVAL;
-				goto add_configuration_exit;
-			}
-		}
-		break;
-	case USBD_SPEED_FS:
-		SYS_SLIST_FOR_EACH_NODE(&uds_ctx->hs_configs, node) {
-			if (node == &cfg_nd->node) {
-				LOG_ERR("FS config already on HS list");
-				ret = -EINVAL;
-				goto add_configuration_exit;
-			}
-		}
-		break;
-	default:
+	if (configs == NULL) {
 		LOG_ERR("Unsupported configuration speed");
 		ret = -ENOTSUP;
 		goto add_configuration_exit;
+	}
+
+	/* A configuration node belongs to one speed only */
+	for (enum usbd_speed other = USBD_SPEED_FS; other <= USBD_SPEED_SS; other++) {
+		sys_slist_t *const list = usbd_configs(uds_ctx, other);
+
+		if (other == speed) {
+			continue;
+		}
+
+		SYS_SLIST_FOR_EACH_NODE(list, node) {
+			if (node == &cfg_nd->node) {
+				LOG_ERR("Configuration already on the list of speed %u", other);
+				ret = -EINVAL;
+				goto add_configuration_exit;
+			}
+		}
 	}
 
 	if (sys_slist_find_and_remove(configs, &cfg_nd->node)) {

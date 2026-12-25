@@ -1,0 +1,10 @@
+# Infineon EZ-USB FX3 clock controller
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config CLOCK_CONTROL_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 clock controller"
+	default y
+	depends on DT_HAS_INFINEON_FX3_CLOCK_ENABLED
+	help
+	  Driver for the EZ-USB FX3 peripheral clocks in GCTL.

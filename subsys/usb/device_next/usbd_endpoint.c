@@ -32,6 +32,43 @@ int usbd_ep_enable(const struct device *dev,
 	return ret;
 }
 
+int usbd_ep_ss_burst(const struct usb_ep_descriptor *const ed,
+		     const struct usb_ss_ep_companion_descriptor *const comp, uint8_t *const burst,
+		     uint8_t *const ss_attributes)
+{
+	if (comp == NULL) {
+		LOG_ERR("No companion descriptor for ep 0x%02x", ed->bEndpointAddress);
+		return -EINVAL;
+	}
+
+	*burst = comp->bMaxBurst;
+	*ss_attributes = comp->bmAttributes;
+
+	return 0;
+}
+
+int usbd_ep_enable_ss(const struct device *dev, const struct usb_ep_descriptor *const ed,
+		      const struct usb_ss_ep_companion_descriptor *const comp,
+		      uint32_t *const ep_bm)
+{
+	uint8_t burst, ss_attributes;
+	int ret;
+
+	ret = usbd_ep_ss_burst(ed, comp, &burst, &ss_attributes);
+	if (ret) {
+		return ret;
+	}
+
+	ret = udc_ep_enable_ss(dev, ed->bEndpointAddress, ed->bmAttributes,
+			       sys_le16_to_cpu(ed->wMaxPacketSize), ed->bInterval, burst,
+			       ss_attributes);
+	if (ret == 0) {
+		usbd_ep_bm_set(ep_bm, ed->bEndpointAddress);
+	}
+
+	return ret;
+}
+
 int usbd_ep_disable(const struct device *dev,
 		    const uint8_t ep,
 		    uint32_t *const ep_bm)
@@ -61,7 +98,7 @@ static void usbd_ep_ctrl_set_zlp(struct usbd_context *const uds_ctx,
 	struct usb_setup_packet *setup = usbd_get_setup_pkt(uds_ctx);
 	struct usb_device_descriptor *desc = uds_ctx->fs_desc;
 	size_t min_len = MIN(setup->wLength, buf->len);
-	uint8_t mps0 = 0;
+	uint16_t mps0 = 0;
 
 	switch (usbd_bus_speed(uds_ctx)) {
 	case USBD_SPEED_FS:
@@ -69,6 +106,9 @@ static void usbd_ep_ctrl_set_zlp(struct usbd_context *const uds_ctx,
 		break;
 	case USBD_SPEED_HS:
 		mps0 = USB_CONTROL_EP_MPS;
+		break;
+	case USBD_SPEED_SS:
+		mps0 = 512U;
 		break;
 	default:
 		__ASSERT(false, "Cannot determine bMaxPacketSize0 (unsupported speed)");

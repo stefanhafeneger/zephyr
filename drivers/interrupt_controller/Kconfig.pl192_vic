@@ -1,0 +1,12 @@
+# ARM PrimeCell PL192 Vectored Interrupt Controller
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config PL192_VIC
+	bool "ARM PL192 Vectored Interrupt Controller"
+	default y
+	depends on DT_HAS_ARM_PL192_VIC_ENABLED
+	depends on ARM_CUSTOM_INTERRUPT_CONTROLLER
+	help
+	  Driver for the ARM PrimeCell PL192 VIC, used by ARMv5 SoCs such as the
+	  Infineon EZ-USB FX3. The SoC forwards its z_soc_irq_* hooks to it.
