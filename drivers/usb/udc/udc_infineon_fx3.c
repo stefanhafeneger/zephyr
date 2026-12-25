@@ -79,7 +79,8 @@
  * At SuperSpeed, isochronous timestamp packets are reported as SOF.
  * The host's request for U3 is always accepted, and the link reaching
  * U3 and coming back to U0 are reported as suspend and resume (the boot
- * firmware does the same).
+ * firmware does the same). In U3 the PHY's RX_VALID is forced off (from the
+ * SDK), or the Recovery that a host's wake starts does not get to U0.
  *
  * The host's requests for U1 and U2 are answered by policy (TRM
  * 10.15.13): always accepted (YES_U1/U2) or always rejected (NO_U1/U2).
@@ -431,6 +432,8 @@ struct udc_fx3_data {
 	uint8_t ltssm;
 	/* The link went to U3 and has not come back to U0 */
 	bool ss_suspended;
+	/* The PHY's RX_VALID is forced off for U3 */
+	bool rx_valid_off;
 	/* Policies for the host's U1 and U2 requests (enum udc_ss_link_policy) */
 	uint8_t u1_policy;
 	uint8_t u2_policy;
@@ -1381,6 +1384,19 @@ static uint32_t udc_fx3_lnk_isr(const struct device *dev)
 			priv->lmp_cfg = false;
 		}
 		/*
+		 * In U3 the USB 3.0 PHY's RX_VALID is forced off, and let go
+		 * when the link leaves U3 (PHY register 0x1005, from the SDK).
+		 * Without this, a wake that the host started stayed in
+		 * Recovery.Active for its 12 ms and ended in SS.Inactive.
+		 */
+		if (st == LTSSM_U3) {
+			priv->rx_valid_off = true;
+			(void)udc_fx3_ss_phy_write(dev, 0x1005, 0x0020);
+		} else if (priv->rx_valid_off) {
+			priv->rx_valid_off = false;
+			(void)udc_fx3_ss_phy_write(dev, 0x1005, 0x0000);
+		}
+		/*
 		 * U3 is suspend; back in U0 (through Recovery) is resume, as
 		 * the boot firmware reports them.
 		 */
@@ -2142,6 +2158,8 @@ static void udc_fx3_ss_enable(const struct device *dev)
 	priv->mpll_reset = uib_rd(dev, LNK_PHY_MPLL_STATUS);
 	uib_wr(dev, LNK_PHY_MPLL_STATUS, MPLL_SDK | MPLL_SSC_EN);
 	err = udc_fx3_ss_phy_write(dev, 0x0030, 0x00C0);
+	(void)udc_fx3_ss_phy_write(dev, 0x1005, 0x0000);
+	priv->rx_valid_off = false;
 	uib_clr(dev, LNK_LTSSM_STATE, LTSSM_OVERRIDE_EN);
 	uib_wr(dev, LNK_PHY_CONF, PHY_CONF_TERM_ON);
 	k_busy_wait(100);
