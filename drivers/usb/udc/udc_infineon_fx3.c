@@ -82,17 +82,19 @@
  * firmware does the same).
  *
  * The host's requests for U1 and U2 are answered by policy (TRM
- * 10.15.13): by the controller from pending activity (AUTO_U1/U2, the
- * default), always accepted (YES_U1/U2) or always rejected (NO_U1/U2). A
- * Force_LinkPM_Accept from the host overrides the policy with accept
- * until the host clears it (PROT_LMP_RECEIVED, from the SDK header; the
- * boot firmware does the same). The device can ask for U1 or U2 from U0
+ * 10.15.13): always accepted (YES_U1/U2) or always rejected (NO_U1/U2).
+ * Left to the driver (the default) they are rejected: when the controller
+ * decided (AUTO_U1/U2), with a Linux host the link went to U2, and after
+ * about 2.5 s there the Recovery back to U0 ended in SS.Inactive, over
+ * and over. A Force_LinkPM_Accept from the host overrides the policy with
+ * accept until the host clears it (PROT_LMP_RECEIVED, from the SDK header;
+ * the boot firmware does the same). The device can ask for U1 or U2 from U0
  * (TX_U1/U2) and for U0 from U1 or U2 (EXIT_LP). The link entering U1 or
  * U2 and coming back to U0 is reported as UDC_EVT_SS_LINK_STATE, with
  * the state the link is in when the thread runs, so a short excursion can
  * be reported once. The boot firmware's extra U1/U2 handling (NAK all
  * endpoints in U1/U2, reject Ux for a while after an exit, PHY RX_VALID
- * in U2) is not done: the Mac used as test host never requests U1 or U2.
+ * in U2) is not done, and may be what leaving U2 needs.
  *
  * Remote wakeup at USB 2.0 drives resume signalling for 12 ms. At
  * SuperSpeed, host_wakeup leaves U3 with LNK_DEVICE_POWER_CONTROL.EXIT_LP
@@ -1289,8 +1291,9 @@ static int udc_fx3_ss_phy_write(const struct device *dev, uint16_t addr, uint16_
 /* LNK_DEVICE_POWER_CONTROL's answer to the host's U1 and U2 requests */
 static uint32_t udc_fx3_ux_policy(const struct udc_fx3_data *priv)
 {
-	static const uint32_t u1[] = {PWR_AUTO_U1, PWR_YES_U1, PWR_NO_U1};
-	static const uint32_t u2[] = {PWR_AUTO_U2, PWR_YES_U2, PWR_NO_U2};
+	/* AUTO, ACCEPT, REJECT: AUTO rejects too (see the top). */
+	static const uint32_t u1[] = {PWR_NO_U1, PWR_YES_U1, PWR_NO_U1};
+	static const uint32_t u2[] = {PWR_NO_U2, PWR_YES_U2, PWR_NO_U2};
 
 	if (priv->force_pm_accept) {
 		return PWR_YES_U1 | PWR_YES_U2;
