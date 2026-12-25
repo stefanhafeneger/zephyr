@@ -1,0 +1,32 @@
+# Infineon EZ-USB FX3 I2S transmitter
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config I2S_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 I2S driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_I2S_ENABLED
+	select PINCTRL
+	select CLOCK_CONTROL
+	select DMA if $(dt_compat_any_has_prop,$(DT_COMPAT_INFINEON_FX3_I2S),dmas)
+	help
+	  I2S transmitter of the EZ-USB FX3: through the DMA sockets when the
+	  devicetree node has dmas, else interrupt-driven register mode.
+
+if I2S_INFINEON_FX3
+
+config I2S_INFINEON_FX3_TX_BLOCK_COUNT
+	int "TX queue length"
+	default 4
+	help
+	  Number of memory blocks the TX queue holds.
+
+config I2S_INFINEON_FX3_DMA_SCRATCH_SIZE
+	int "DMA mode: largest stereo block, in bytes"
+	default 2048
+	help
+	  In DMA mode a stereo block is reordered in place into its left and
+	  right halves through a scratch buffer of this size, which limits the
+	  block size.
+
+endif # I2S_INFINEON_FX3

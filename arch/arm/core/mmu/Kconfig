@@ -16,6 +16,10 @@ config ARM_AARCH32_MMU
 	help
 	  The current CPU has either an ARMv5 or ARMv7 Memory Management Unit.
 
+# The ARMv5 MMU has a Kconfig entry but no code in arm_mmu.c yet: ARM9
+# uses the SoC's fixed flat translation table instead (ARM9_FLAT_MMU).
+if !CPU_AARCH32_ARM9
+
 choice ARM_AARCH32_MMU_TYPE
 	prompt "MMU Type"
 	default ARM_AARCH32_MMU_VMSA_V5 if CPU_AARCH32_ARM9
@@ -34,6 +38,8 @@ config ARM_AARCH32_MMU_VMSA_V7
 	  The current CPU has an ARMv7 Memory Management Unit.
 
 endchoice
+
+endif # !CPU_AARCH32_ARM9
 
 config ARM_MMU_NUM_L2_TABLES
 	depends on ARM_AARCH32_MMU

@@ -6,6 +6,7 @@ config MAX_IDLE_WAKES
 	default 1 if NRF53_SYNC_RTC
 	default 3 if RENESAS_RX_TIMER_CMT
 	default 1 if INTEL_ADSP_SIM
+	default 10 if INFINEON_FX3_TIMER
 	default 0
 	help
 	  The platform may have some component running in the background while the k_cpu_idle test is
@@ -15,6 +16,10 @@ config MAX_IDLE_WAKES
 	  stages and delivers an intermediate tick announcement before the requested deadline. Its
 	  16-bit cycle counter also interrupts at every wrap, every 10.9 ms at 6 MHz, to keep its
 	  software extension going.
+	  The Infineon EZ-USB FX3 timer has no compare register and can only
+	  interrupt when the low bits of its 32 kHz counter become zero, so it
+	  closes in on a deadline in steps that at least halve the remaining
+	  wait: at most about 9 for the 328 counts of this test.
 	  The Intel ADSP simulator may encounter an edge condition (which does not occur
 	  on hardware) that permits it to harmlessly wake 1 tick early, reset the timer,
 	  and then continue normally.

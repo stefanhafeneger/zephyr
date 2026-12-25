@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config INFINEON_FX3_GPIF
+	bool "Infineon EZ-USB FX3 GPIF II"
+	default y
+	depends on DT_HAS_INFINEON_FX3_GPIF_ENABLED
+	select PINCTRL
+	select CLOCK_CONTROL
+	help
+	  GPIF II state machine of the FX3's processor port, in register mode.

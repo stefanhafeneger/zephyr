@@ -68,6 +68,15 @@ static void thread_alloc_heap_null(void *p1, void *p2, void *p3)
 
 #define DEADLINE_TICKS 5
 
+#if defined(CONFIG_INFINEON_FX3_TIMER)
+/* The Infineon EZ-USB FX3 timer can only interrupt about 5 counts of its
+ * 32 kHz clock after it is re-armed, so a deadline this close ends late.
+ */
+#define DEADLINE_MAX_LATE_TICKS 2
+#else
+#define DEADLINE_MAX_LATE_TICKS 1
+#endif
+
 static int64_t deadline_elapsed;
 
 static void thread_alloc_heap_deadline(void *p1, void *p2, void *p3)
@@ -339,7 +348,7 @@ ZTEST(k_heap_api, test_k_heap_alloc_pending_deadline)
 	k_heap_free(&k_heap_test, p);
 
 	zassert_equal(ret, 0, "k_heap_alloc did not return");
-	zassert_true(deadline_elapsed <= 1,
+	zassert_true(deadline_elapsed <= DEADLINE_MAX_LATE_TICKS,
 		     "k_heap_alloc returned %lld ticks past its deadline",
 		     (long long)deadline_elapsed);
 }

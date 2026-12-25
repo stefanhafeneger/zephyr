@@ -22,9 +22,9 @@ enum ep_op {
 	EP_OP_DOWN, /* Disable endpoint and update endpoints bitmap */
 };
 
-static int handle_ep_op(struct usbd_context *const uds_ctx,
-			const enum ep_op op,
+static int handle_ep_op(struct usbd_context *const uds_ctx, const enum ep_op op,
 			struct usb_ep_descriptor *const ed,
+			const struct usb_ss_ep_companion_descriptor *const comp,
 			uint32_t *const ep_bm)
 {
 	const uint8_t ep = ed->bEndpointAddress;
@@ -35,7 +35,11 @@ static int handle_ep_op(struct usbd_context *const uds_ctx,
 		ret = 0;
 		break;
 	case EP_OP_UP:
-		ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
+		if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+			ret = usbd_ep_enable_ss(uds_ctx->dev, ed, comp, ep_bm);
+		} else {
+			ret = usbd_ep_enable(uds_ctx->dev, ed, ep_bm);
+		}
 		break;
 	case EP_OP_DOWN:
 		ret = usbd_ep_disable(uds_ctx->dev, ep, ep_bm);
@@ -88,8 +92,16 @@ static int usbd_interface_modify(struct usbd_context *const uds_ctx,
 		}
 
 		if ((*dhp)->bDescriptorType == USB_DESC_ENDPOINT && found_iface) {
+			const struct usb_ss_ep_companion_descriptor *comp = NULL;
+
 			ed = (struct usb_ep_descriptor *)(*dhp);
-			ret = handle_ep_op(uds_ctx, op, ed, &c_nd->ep_active);
+			/* USB 3.2, 9.6.7: the companion follows its endpoint */
+			if (dhp[1] != NULL &&
+			    dhp[1]->bDescriptorType == USB_DESC_SS_ENDPOINT_COMPANION) {
+				comp = (const void *)dhp[1];
+			}
+
+			ret = handle_ep_op(uds_ctx, op, ed, comp, &c_nd->ep_active);
 			if (ret) {
 				return ret;
 			}

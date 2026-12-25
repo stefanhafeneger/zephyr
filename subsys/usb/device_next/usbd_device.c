@@ -29,7 +29,10 @@ enum usbd_speed usbd_caps_speed(const struct usbd_context *const uds_ctx)
 {
 	struct udc_device_caps caps = udc_caps(uds_ctx->dev);
 
-	/* For now, either high speed is supported or not. */
+	if (USBD_SUPPORTS_SUPER_SPEED && caps.ss) {
+		return USBD_SPEED_SS;
+	}
+
 	if (caps.hs) {
 		return USBD_SPEED_HS;
 	}
@@ -46,6 +49,8 @@ get_device_descriptor(struct usbd_context *const uds_ctx,
 		return uds_ctx->fs_desc;
 	case USBD_SPEED_HS:
 		return uds_ctx->hs_desc;
+	case USBD_SPEED_SS:
+		return uds_ctx->ss_desc;
 	default:
 		__ASSERT(false, "Not supported speed");
 		return NULL;
@@ -99,6 +104,11 @@ int usbd_device_set_vid(struct usbd_context *const uds_ctx,
 		hs_desc->idVendor = sys_cpu_to_le16(vid);
 	}
 
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		hs_desc = get_device_descriptor(uds_ctx, USBD_SPEED_SS);
+		hs_desc->idVendor = sys_cpu_to_le16(vid);
+	}
+
 set_vid_exit:
 	usbd_device_unlock(uds_ctx);
 	return ret;
@@ -125,6 +135,11 @@ int usbd_device_set_pid(struct usbd_context *const uds_ctx,
 		hs_desc->idProduct = sys_cpu_to_le16(pid);
 	}
 
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		hs_desc = get_device_descriptor(uds_ctx, USBD_SPEED_SS);
+		hs_desc->idProduct = sys_cpu_to_le16(pid);
+	}
+
 set_pid_exit:
 	usbd_device_unlock(uds_ctx);
 	return ret;
@@ -148,6 +163,11 @@ int usbd_device_set_bcd_device(struct usbd_context *const uds_ctx,
 
 	if (USBD_SUPPORTS_HIGH_SPEED) {
 		hs_desc = get_device_descriptor(uds_ctx, USBD_SPEED_HS);
+		hs_desc->bcdDevice = sys_cpu_to_le16(bcd);
+	}
+
+	if (USBD_SUPPORTS_SUPER_SPEED) {
+		hs_desc = get_device_descriptor(uds_ctx, USBD_SPEED_SS);
 		hs_desc->bcdDevice = sys_cpu_to_le16(bcd);
 	}
 
@@ -199,6 +219,32 @@ int usbd_wakeup_request(struct usbd_context *const uds_ctx)
 		goto wakeup_request_error;
 	}
 
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		/*
+		 * At SuperSpeed the host enables remote wake per function,
+		 * with SET_FEATURE(FUNCTION_SUSPEND). Leave U3 if the bus is
+		 * suspended, then send a Function Wake notification for every
+		 * function armed.
+		 */
+		if (uds_ctx->fwake_armed == 0) {
+			LOG_WRN("Function remote wake not enabled");
+			ret = -EACCES;
+			goto wakeup_request_error;
+		}
+
+		if (usbd_is_suspended(uds_ctx)) {
+			ret = udc_host_wakeup(uds_ctx->dev);
+		}
+
+		for (uint8_t i = 0; ret == 0 && i < 32U; i++) {
+			if ((uds_ctx->fwake_armed & BIT(i)) != 0U) {
+				ret = udc_function_wake(uds_ctx->dev, i);
+			}
+		}
+
+		goto wakeup_request_error;
+	}
+
 	if (!uds_ctx->status.rwup || !usbd_is_suspended(uds_ctx)) {
 		LOG_WRN("Remote wakeup feature not enabled or not suspended");
 		ret = -EACCES;
@@ -208,6 +254,46 @@ int usbd_wakeup_request(struct usbd_context *const uds_ctx)
 	ret = udc_host_wakeup(uds_ctx->dev);
 
 wakeup_request_error:
+	usbd_device_unlock(uds_ctx);
+
+	return ret;
+}
+
+BUILD_ASSERT((int)USBD_SS_LINK_U0 == (int)UDC_SS_LINK_U0 &&
+	     (int)USBD_SS_LINK_U1 == (int)UDC_SS_LINK_U1 &&
+	     (int)USBD_SS_LINK_U2 == (int)UDC_SS_LINK_U2);
+BUILD_ASSERT((int)USBD_SS_LINK_POLICY_AUTO == (int)UDC_SS_LINK_POLICY_AUTO &&
+	     (int)USBD_SS_LINK_POLICY_ACCEPT == (int)UDC_SS_LINK_POLICY_ACCEPT &&
+	     (int)USBD_SS_LINK_POLICY_REJECT == (int)UDC_SS_LINK_POLICY_REJECT);
+
+int usbd_ss_link_policy(struct usbd_context *const uds_ctx, const enum usbd_ss_link_policy u1,
+			const enum usbd_ss_link_policy u2)
+{
+	int ret;
+
+	usbd_device_lock(uds_ctx);
+	ret = udc_ss_link_policy(uds_ctx->dev, (enum udc_ss_link_policy)u1,
+				 (enum udc_ss_link_policy)u2);
+	usbd_device_unlock(uds_ctx);
+
+	return ret;
+}
+
+int usbd_ss_link_request(struct usbd_context *const uds_ctx, const enum usbd_ss_link_state state)
+{
+	int ret;
+
+	usbd_device_lock(uds_ctx);
+
+	if (uds_ctx->status.speed != USBD_SPEED_SS || !usbd_state_is_configured(uds_ctx)) {
+		ret = -EPERM;
+	} else if ((state == USBD_SS_LINK_U1 && !uds_ctx->status.u1_enable) ||
+		   (state == USBD_SS_LINK_U2 && !uds_ctx->status.u2_enable)) {
+		ret = -EACCES;
+	} else {
+		ret = udc_ss_link_request(uds_ctx->dev, (enum udc_ss_link_state)state);
+	}
+
 	usbd_device_unlock(uds_ctx);
 
 	return ret;

@@ -281,6 +281,54 @@ static bool ep_check_config(const struct device *dev,
 	return true;
 }
 
+/*
+ * SuperSpeed burst and isochronous Mult, from the companion descriptor
+ * (USB 3.2, 9.6.7, Table 9-28). Bits 12:11 of wMaxPacketSize are not used,
+ * a burst of more than one packet needs 1024-byte packets, and Mult is for
+ * isochronous endpoints with a burst of more than one packet only. An
+ * interrupt endpoint moves up to three packets per service interval
+ * (USB 3.2, 4.4.7.2).
+ */
+static bool ep_check_ss(const struct udc_ep_config *const cfg, const uint8_t attributes,
+			const uint16_t mps, const uint8_t burst, const uint8_t ss_attributes)
+{
+	const uint8_t type = ep_attrib_get_transfer(attributes);
+	/* Mult in bits 1:0 (isochronous), MaxStreams in bits 4:0 (bulk) */
+	const uint8_t mult = (type == USB_EP_TYPE_ISO) ? (ss_attributes & 0x3U) : 0U;
+	const uint8_t streams = (type == USB_EP_TYPE_BULK) ? (ss_attributes & 0x1fU) : 0U;
+
+	if (ss_attributes != ((type == USB_EP_TYPE_ISO) ? mult : streams)) {
+		return false;
+	}
+
+	if (streams > cfg->caps.ss_max_streams) {
+		return false;
+	}
+
+	if (USB_MPS_ADDITIONAL_TRANSACTIONS(mps) != 0U || burst > 15U || mult > 2U) {
+		return false;
+	}
+
+	if (burst + 1U > cfg->caps.ss_max_burst) {
+		return false;
+	}
+
+	if (burst != 0U && mps != 0U && USB_MPS_EP_SIZE(mps) != 1024U) {
+		return false;
+	}
+
+	if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_INTERRUPT && burst > 2U) {
+		return false;
+	}
+
+	if (mult != 0U && (ep_attrib_get_transfer(attributes) != USB_EP_TYPE_ISO ||
+			   !cfg->caps.high_bandwidth || burst == 0U)) {
+		return false;
+	}
+
+	return true;
+}
+
 static void ep_update_mps(const struct device *dev,
 			  const struct udc_ep_config *const cfg,
 			  const uint8_t attributes,
@@ -338,11 +386,26 @@ int udc_ep_try_config(const struct device *dev,
 	return (ret == false) ? -ENOTSUP : 0;
 }
 
-int udc_ep_enable_internal(const struct device *dev,
-			   const uint8_t ep,
-			   const uint8_t attributes,
-			   const uint16_t mps,
-			   const uint8_t interval)
+int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
+			 const uint8_t ss_attributes)
+{
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, ep);
+
+	if (cfg == NULL) {
+		return -ENODEV;
+	}
+
+	if (!ep_check_ss(cfg, attributes, *mps, burst, ss_attributes)) {
+		return -ENOTSUP;
+	}
+
+	return udc_ep_try_config(dev, ep, attributes, mps, interval);
+}
+
+static int ep_enable(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const bool ss, const uint8_t burst,
+		     const uint8_t ss_attributes)
 {
 	const struct udc_api *api = dev->api;
 	struct udc_ep_config *cfg;
@@ -358,7 +421,8 @@ int udc_ep_enable_internal(const struct device *dev,
 		return -EALREADY;
 	}
 
-	if (!ep_check_config(dev, cfg, ep, attributes, mps, interval)) {
+	if (!ep_check_config(dev, cfg, ep, attributes, mps, interval) ||
+	    (ss && !ep_check_ss(cfg, attributes, mps, burst, ss_attributes))) {
 		LOG_ERR("Endpoint 0x%02x validation failed", cfg->addr);
 		return -ENODEV;
 	}
@@ -366,11 +430,47 @@ int udc_ep_enable_internal(const struct device *dev,
 	cfg->attributes = attributes;
 	cfg->mps = mps;
 	cfg->interval = interval;
+	cfg->ss_burst = burst;
+	cfg->ss_mult = 0U;
+	cfg->ss_streams = 0U;
+	if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_ISO) {
+		cfg->ss_mult = ss_attributes;
+	} else if (ep_attrib_get_transfer(attributes) == USB_EP_TYPE_BULK) {
+		cfg->ss_streams = ss_attributes;
+	}
 
 	cfg->stat.halted = 0;
 	cfg->stat.data1 = false;
 	ret = api->ep_enable(dev, cfg);
 	cfg->stat.enabled = ret ? false : true;
+
+	return ret;
+}
+
+int udc_ep_enable_internal(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			   const uint16_t mps, const uint8_t interval)
+{
+	return ep_enable(dev, ep, attributes, mps, interval, false, 0U, 0U);
+}
+
+int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
+		     const uint8_t ss_attributes)
+{
+	const struct udc_api *api = dev->api;
+	int ret;
+
+	if (ep == USB_CONTROL_EP_OUT || ep == USB_CONTROL_EP_IN) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else {
+		ret = ep_enable(dev, ep, attributes, mps, interval, true, burst, ss_attributes);
+	}
+	api->unlock(dev);
 
 	return ret;
 }
@@ -572,6 +672,21 @@ int udc_ep_enqueue(const struct device *dev, struct net_buf *const buf)
 
 	if (!cfg->stat.enabled) {
 		ret = -ENODEV;
+		goto ep_enqueue_error;
+	}
+
+	/*
+	 * Stream ID 0 on an endpoint without streams, 1 to 2^MaxStreams on a
+	 * stream endpoint (USB 3.2, 8.12.1.4.1 and Table 9-28)
+	 */
+	if (cfg->ss_streams == 0U && bi->stream_id != 0U) {
+		ret = -EINVAL;
+		goto ep_enqueue_error;
+	}
+
+	if (cfg->ss_streams != 0U &&
+	    (bi->stream_id == 0U || bi->stream_id > BIT(cfg->ss_streams))) {
+		ret = -EINVAL;
 		goto ep_enqueue_error;
 	}
 

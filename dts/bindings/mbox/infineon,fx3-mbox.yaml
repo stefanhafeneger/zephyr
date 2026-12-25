@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 P-Port mailboxes (TRM 10.6.5, 10.6.6, 10.8.10,
+  10.8.15) as an MBOX controller.
+
+  Two 8-byte mailboxes, one each way between the firmware and an external
+  processor that reaches the P-Port registers over a GPIF II interface in
+  P-Port mode. Channel 0 carries both directions. A child of the GPIF II
+  node, whose registers and interrupt it shares.
+
+compatible: "infineon,fx3-mbox"
+
+include: mailbox-controller.yaml
+
+properties:
+  "#mbox-cells":
+    const: 1
+
+mbox-cells:
+  - channel

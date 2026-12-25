@@ -147,8 +147,7 @@ static int register_classes(const struct shell *sh)
 		shell_print(sh, "dev: register FS %s", c_nd->c_data->name);
 	}
 
-	if (!USBD_SUPPORTS_HIGH_SPEED ||
-	    usbd_caps_speed(my_uds_ctx) != USBD_SPEED_HS) {
+	if (!USBD_SUPPORTS_HIGH_SPEED || usbd_caps_speed(my_uds_ctx) < USBD_SPEED_HS) {
 		return 0;
 	}
 
@@ -196,8 +195,7 @@ static int cmd_usbd_default_config(const struct shell *sh,
 		return err;
 	}
 
-	if (USBD_SUPPORTS_HIGH_SPEED &&
-	    usbd_caps_speed(my_uds_ctx) == USBD_SPEED_HS) {
+	if (USBD_SUPPORTS_HIGH_SPEED && usbd_caps_speed(my_uds_ctx) >= USBD_SPEED_HS) {
 		err = usbd_add_configuration(my_uds_ctx, USBD_SPEED_HS, &config_1_hs);
 		if (err) {
 			shell_error(sh, "dev: Failed to add HS configuration");

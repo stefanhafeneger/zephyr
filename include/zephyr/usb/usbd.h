@@ -37,11 +37,16 @@ extern "C" {
  * @{
  */
 
+/* 1 if USB device stack is compiled with SuperSpeed support */
+#define USBD_SUPPORTS_SUPER_SPEED IS_EQ(CONFIG_USBD_MAX_SPEED, 2)
+
 /* 1 if USB device stack is compiled with High-Speed support */
-#define USBD_SUPPORTS_HIGH_SPEED IS_EQ(CONFIG_USBD_MAX_SPEED, 1)
+#define USBD_SUPPORTS_HIGH_SPEED UTIL_OR(IS_EQ(CONFIG_USBD_MAX_SPEED, 1), USBD_SUPPORTS_SUPER_SPEED)
 
 /* Maximum bulk max packet size the stack supports */
-#define USBD_MAX_BULK_MPS COND_CODE_1(USBD_SUPPORTS_HIGH_SPEED, (512), (64))
+#define USBD_MAX_BULK_MPS                                                                          \
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED, (1024),                                             \
+		    (COND_CODE_1(USBD_SUPPORTS_HIGH_SPEED, (512), (64))))
 
 /*
  * The length of the string descriptor (bLength) is calculated from the
@@ -250,6 +255,32 @@ enum usbd_speed {
 };
 
 /**
+ * @brief SuperSpeed link power states (USB 3.2, 7.2.4.2)
+ *
+ * U3 is suspend; only the host can request it.
+ */
+enum usbd_ss_link_state {
+	/** U0, the link is active */
+	USBD_SS_LINK_U0,
+	/** U1 */
+	USBD_SS_LINK_U1,
+	/** U2 */
+	USBD_SS_LINK_U2,
+};
+
+/**
+ * @brief How the device answers the host's requests to enter U1 or U2
+ */
+enum usbd_ss_link_policy {
+	/** The controller decides, for example from pending transfers */
+	USBD_SS_LINK_POLICY_AUTO,
+	/** Always accept */
+	USBD_SS_LINK_POLICY_ACCEPT,
+	/** Always reject, unless the host has sent Force_LinkPM_Accept */
+	USBD_SS_LINK_POLICY_REJECT,
+};
+
+/**
  * USB device support status
  */
 struct usbd_status {
@@ -263,6 +294,10 @@ struct usbd_status {
 	unsigned int rwup : 1;
 	/** USB device is self-powered */
 	unsigned int self_powered : 1;
+	/** The host enabled the device to initiate U1 entry (SuperSpeed) */
+	unsigned int u1_enable : 1;
+	/** The host enabled the device to initiate U2 entry (SuperSpeed) */
+	unsigned int u2_enable : 1;
 	/** USB device speed */
 	enum usbd_speed speed : 2;
 };
@@ -312,14 +347,20 @@ struct usbd_context {
 	sys_slist_t fs_configs;
 	/** slist to manage High-Speed device configurations */
 	sys_slist_t hs_configs;
+	/** slist to manage SuperSpeed device configurations */
+	sys_slist_t ss_configs;
 	/** dlist to manage vendor requests with recipient device */
 	sys_dlist_t vreqs;
 	/** Status of the USB device support */
 	struct usbd_status status;
+	/** Interfaces armed for function remote wake at SuperSpeed */
+	uint32_t fwake_armed;
 	/** Pointer to Full-Speed device descriptor */
 	void *fs_desc;
 	/** Pointer to High-Speed device descriptor */
 	void *hs_desc;
+	/** Pointer to SuperSpeed device descriptor */
+	void *ss_desc;
 	/** Pre-allocated buffer for control transfer SETUP stage */
 	struct net_buf *setup_buf;
 };
@@ -522,6 +563,25 @@ static inline void *usbd_class_get_private(const struct usbd_class_data *const c
 		.bNumConfigurations = 0,				\
 	};								\
 	))								\
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (				\
+	static struct usb_device_descriptor				\
+	ss_desc_##device_name = {					\
+		.bLength = sizeof(struct usb_device_descriptor),	\
+		.bDescriptorType = USB_DESC_DEVICE,			\
+		.bcdUSB = sys_cpu_to_le16(USB_SRN_3_1),			\
+		.bDeviceClass = USB_BCC_MISCELLANEOUS,			\
+		.bDeviceSubClass = 2,					\
+		.bDeviceProtocol = 1,					\
+		.bMaxPacketSize0 = 9,					\
+		.idVendor = vid,					\
+		.idProduct = pid,					\
+		.bcdDevice = sys_cpu_to_le16(USB_BCD_DRN),		\
+		.iManufacturer = 0,					\
+		.iProduct = 0,						\
+		.iSerialNumber = 0,					\
+		.bNumConfigurations = 0,				\
+	};								\
+	))								\
 	static STRUCT_SECTION_ITERABLE(usbd_context, device_name) = {	\
 		.name = STRINGIFY(device_name),				\
 		.mutex = Z_MUTEX_INITIALIZER(device_name.mutex),	\
@@ -529,6 +589,9 @@ static inline void *usbd_class_get_private(const struct usbd_class_data *const c
 		.fs_desc = &fs_desc_##device_name,			\
 		IF_ENABLED(USBD_SUPPORTS_HIGH_SPEED, (			\
 		.hs_desc = &hs_desc_##device_name,			\
+		))							\
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (			\
+		.ss_desc = &ss_desc_##device_name,			\
 		))							\
 	}
 
@@ -780,6 +843,13 @@ static inline void *usbd_class_get_private(const struct usbd_class_data *const c
 	IF_ENABLED(USBD_SUPPORTS_HIGH_SPEED, (					\
 	static STRUCT_SECTION_ITERABLE_ALTERNATE(				\
 		usbd_class_hs, usbd_class_node, class_name##_hs) = {		\
+		.c_data = &class_name,						\
+	}									\
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (;))				\
+	))									\
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (					\
+	static STRUCT_SECTION_ITERABLE_ALTERNATE(				\
+		usbd_class_ss, usbd_class_node, class_name##_ss) = {		\
 		.c_data = &class_name,						\
 	}									\
 	))
@@ -1123,6 +1193,42 @@ bool usbd_is_suspended(struct usbd_context *uds_ctx);
  * @return 0 on success, other values on fail.
  */
 int usbd_wakeup_request(struct usbd_context *uds_ctx);
+
+/**
+ * @brief Set how the device answers the host's requests to enter U1 and U2
+ *
+ * Applies at SuperSpeed and is kept across bus resets. The default is
+ * USBD_SS_LINK_POLICY_AUTO for both.
+ *
+ * @param[in] uds_ctx Pointer to USB device support context
+ * @param[in] u1      Policy for U1
+ * @param[in] u2      Policy for U2
+ *
+ * @return 0 on success, other values on fail.
+ * @retval -ENOTSUP the controller does not support SuperSpeed link policies
+ */
+int usbd_ss_link_policy(struct usbd_context *uds_ctx, const enum usbd_ss_link_policy u1,
+			const enum usbd_ss_link_policy u2);
+
+/**
+ * @brief Request a SuperSpeed link power state
+ *
+ * Asks the link to enter U1 or U2, or to go back to U0. U1 and U2 can only
+ * be requested in the Configured state at SuperSpeed, and only after the
+ * host has enabled the device to initiate them (U1_ENABLE, U2_ENABLE;
+ * USB 3.2, 9.4.9). The host may refuse; link state changes are published
+ * as USBD_MSG_SS_LINK_STATE messages.
+ *
+ * @param[in] uds_ctx Pointer to USB device support context
+ * @param[in] state   Requested state
+ *
+ * @return 0 on success, other values on fail.
+ * @retval -EPERM not configured at SuperSpeed
+ * @retval -EACCES the host has not enabled the device to initiate the state
+ * @retval -EBUSY the link is not in a state the request can start from
+ * @retval -ENOTSUP the controller does not support the request
+ */
+int usbd_ss_link_request(struct usbd_context *uds_ctx, const enum usbd_ss_link_state state);
 
 /**
  * @brief Set the self-powered status of the USB device

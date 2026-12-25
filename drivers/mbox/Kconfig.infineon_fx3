@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config MBOX_INFINEON_FX3
+	bool "Infineon EZ-USB FX3 P-Port mailbox driver"
+	default y
+	depends on DT_HAS_INFINEON_FX3_MBOX_ENABLED
+	depends on INFINEON_FX3_GPIF
+	help
+	  The FX3's two 8-byte P-Port mailboxes, one each way between the
+	  firmware and an external processor on a GPIF II interface in P-Port
+	  mode, as an MBOX controller with one channel. Untested.

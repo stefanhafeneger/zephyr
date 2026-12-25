@@ -91,6 +91,12 @@ struct msc_bot_desc {
 	struct usb_ep_descriptor if0_out_ep;
 	struct usb_ep_descriptor if0_hs_in_ep;
 	struct usb_ep_descriptor if0_hs_out_ep;
+#if USBD_SUPPORTS_SUPER_SPEED
+	struct usb_ep_descriptor if0_ss_in_ep;
+	struct usb_ss_ep_companion_descriptor if0_ss_in_comp;
+	struct usb_ep_descriptor if0_ss_out_ep;
+	struct usb_ss_ep_companion_descriptor if0_ss_out_comp;
+#endif
 	struct usb_desc_header nil_desc;
 };
 
@@ -116,6 +122,7 @@ struct msc_bot_ctx {
 	struct msc_bot_desc *const desc;
 	const struct usb_desc_header *const *const fs_desc;
 	const struct usb_desc_header *const *const hs_desc;
+	const struct usb_desc_header *const *const ss_desc;
 	uint8_t *scsi_bufs[MSC_NUM_BUFFERS];
 	uint8_t *cbw_buf;
 	uint8_t *csw_buf;
@@ -183,15 +190,28 @@ static size_t clamp_transfer_length(struct usbd_context *uds_ctx,
 				    struct scsi_ctx *lun,
 				    size_t len)
 {
+	size_t mps;
+
 	len = MIN(CONFIG_USBD_MSC_SCSI_BUFFER_SIZE, len);
 
-	/* Limit transfer to bulk endpoint wMaxPacketSize multiple */
-	if (USBD_SUPPORTS_HIGH_SPEED &&
-	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
-		len = ROUND_DOWN(len, 512);
+	if (USBD_SUPPORTS_SUPER_SPEED &&
+	    usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		mps = 1024;
+	} else if (USBD_SUPPORTS_HIGH_SPEED &&
+		   usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
+		mps = 512;
 	} else {
 		/* Full-Speed */
-		len = ROUND_DOWN(len, 64);
+		mps = 64;
+	}
+
+	/*
+	 * Limit transfer to bulk endpoint wMaxPacketSize multiple. As the
+	 * buffer holds at least one packet, a shorter length is all that is
+	 * left, such as one 512-byte sector at SuperSpeed.
+	 */
+	if (len >= mps) {
+		len = ROUND_DOWN(len, mps);
 	}
 
 	/* Round down to sector size multiple */
@@ -241,6 +261,12 @@ static uint8_t msc_get_bulk_in(struct usbd_class_data *const c_data)
 	struct msc_bot_ctx *ctx = usbd_class_get_private(c_data);
 	struct msc_bot_desc *desc = ctx->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_ss_in_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_hs_in_ep.bEndpointAddress;
@@ -254,6 +280,12 @@ static uint8_t msc_get_bulk_out(struct usbd_class_data *const c_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
 	struct msc_bot_ctx *ctx = usbd_class_get_private(c_data);
 	struct msc_bot_desc *desc = ctx->desc;
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_ss_out_ep.bEndpointAddress;
+	}
+#endif
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -957,6 +989,10 @@ static const void *msc_bot_get_desc(struct usbd_class_data *const c_data,
 {
 	struct msc_bot_ctx *ctx = usbd_class_get_private(c_data);
 
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		return ctx->ss_desc;
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return ctx->hs_desc;
 	}
@@ -985,6 +1021,52 @@ static int msc_bot_init(struct usbd_class_data *const c_data)
 
 	return 0;
 }
+
+/*
+ * SuperSpeed bulk endpoints, each followed by its companion (USB 3.2,
+ * 9.6.7), without bursts.
+ */
+#define MSC_BOT_DEFINE_DESCRIPTOR_SS(n)						\
+	.if0_ss_in_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x81,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),			\
+		.bInterval = 0,							\
+	},									\
+	.if0_ss_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = 0,						\
+	},									\
+	.if0_ss_out_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = 0x01,					\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(1024U),			\
+		.bInterval = 0,							\
+	},									\
+	.if0_ss_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.bMaxBurst = 0,							\
+		.bmAttributes = 0,						\
+		.wBytesPerInterval = 0,						\
+	},
+
+#define MSC_BOT_DEFINE_SS_DESC_HEADER(n)					\
+const static struct usb_desc_header *const msc_bot_ss_desc_##n[] = {		\
+	(struct usb_desc_header *) &msc_bot_desc_##n.if0,			\
+	(struct usb_desc_header *) &msc_bot_desc_##n.if0_ss_in_ep,		\
+	(struct usb_desc_header *) &msc_bot_desc_##n.if0_ss_in_comp,		\
+	(struct usb_desc_header *) &msc_bot_desc_##n.if0_ss_out_ep,		\
+	(struct usb_desc_header *) &msc_bot_desc_##n.if0_ss_out_comp,		\
+	(struct usb_desc_header *) &msc_bot_desc_##n.nil_desc,			\
+};
 
 #define DEFINE_MSC_BOT_DESCRIPTOR(n, _)						\
 static struct msc_bot_desc msc_bot_desc_##n = {					\
@@ -1032,6 +1114,10 @@ static struct msc_bot_desc msc_bot_desc_##n = {					\
 		.bInterval = 0,							\
 	},									\
 										\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,					\
+		    (MSC_BOT_DEFINE_DESCRIPTOR_SS(n)),				\
+		    ())								\
+										\
 	.nil_desc = {								\
 		.bLength = 0,							\
 		.bDescriptorType = 0,						\
@@ -1050,7 +1136,11 @@ const static struct usb_desc_header *const msc_bot_hs_desc_##n[] = {		\
 	(struct usb_desc_header *) &msc_bot_desc_##n.if0_hs_in_ep,		\
 	(struct usb_desc_header *) &msc_bot_desc_##n.if0_hs_out_ep,		\
 	(struct usb_desc_header *) &msc_bot_desc_##n.nil_desc,			\
-};
+};										\
+										\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,					\
+		    (MSC_BOT_DEFINE_SS_DESC_HEADER(n)),				\
+		    ())
 
 
 static const struct usbd_class_api msc_bot_api = {
@@ -1087,6 +1177,8 @@ static const struct usbd_class_api msc_bot_api = {
 		.desc = &msc_bot_desc_##x,					\
 		.fs_desc = msc_bot_fs_desc_##x,					\
 		.hs_desc = msc_bot_hs_desc_##x,					\
+		.ss_desc = COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,		\
+				       (msc_bot_ss_desc_##x), (NULL)),		\
 		.scsi_bufs = { NAME_SCSI_BUFS(x) },				\
 		.cbw_buf = cbw_buf_##x,						\
 		.csw_buf = csw_buf_##x,						\

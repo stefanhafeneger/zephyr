@@ -28,8 +28,8 @@ zephyr_library_sources_ifdef(CONFIG_LLEXT elf.c)
 zephyr_library_sources_ifdef(CONFIG_GDBSTUB gdbstub.c)
 zephyr_library_sources_ifdef(CONFIG_ARCH_STACKWALK stacktrace.c)
 # Cortex-A/R provides its own SMP/nested-capable irq_offload implementation
-# (see cortex_a_r/irq_offload.c).
-if(NOT (CONFIG_CPU_AARCH32_CORTEX_A OR CONFIG_CPU_AARCH32_CORTEX_R))
+# (see cortex_a_r/irq_offload.c), which ARM9 shares.
+if(NOT (CONFIG_CPU_AARCH32_CORTEX_A OR CONFIG_CPU_AARCH32_CORTEX_R OR CONFIG_CPU_AARCH32_ARM9))
   zephyr_library_sources_ifdef(CONFIG_IRQ_OFFLOAD irq_offload.c)
 endif()
 

@@ -13,6 +13,10 @@ if UDC_DRIVER
 config UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
 	bool
 
+config UDC_DRIVER_HAS_SUPER_SPEED_SUPPORT
+	bool
+	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+
 config UDC_DRIVER_HIGH_SPEED_SUPPORT_ENABLED
 	bool "Allow High-Speed chirp"
 	default y if UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
@@ -90,5 +94,6 @@ source "drivers/usb/udc/Kconfig.sam_udp"
 source "drivers/usb/udc/Kconfig.sam_usbc"
 source "drivers/usb/udc/Kconfig.sam_usbhs"
 source "drivers/usb/udc/Kconfig.bflb_v1"
+source "drivers/usb/udc/Kconfig.infineon_fx3"
 
 endif # UDC_DRIVER

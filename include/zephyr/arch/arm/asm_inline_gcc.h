@@ -21,9 +21,12 @@
 #include <zephyr/toolchain.h>
 #include <zephyr/types.h>
 #include <zephyr/arch/exception.h>
+#if !defined(CONFIG_CPU_ARM9)
 #include <cmsis_core.h>
+#endif
 
-#if defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A)
+#if defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A) ||                \
+	defined(CONFIG_CPU_AARCH32_ARM9)
 #include <zephyr/arch/arm/cortex_a_r/cpu.h>
 #endif
 
@@ -75,6 +78,20 @@ static ALWAYS_INLINE unsigned int arch_irq_lock(void)
 		: "=r" (key)
 		:
 		: "memory", "cc");
+#elif defined(CONFIG_CPU_ARM9)
+	unsigned int tmp;
+
+	/* ARMv5 has no CPSID: set the I bit through CPSR. */
+	/* clang-format off */
+	__asm__ volatile(
+		"mrs %0, cpsr\n\t"
+		"orr %1, %0, #" STRINGIFY(I_BIT) "\n\t"
+		"msr cpsr_c, %1\n\t"
+		"and %0, %0, #" STRINGIFY(I_BIT)
+		: "=&r"(key), "=&r"(tmp)
+		:
+		: "memory", "cc");
+	/* clang-format on */
 #else
 #error Unknown ARM architecture
 #endif /* CONFIG_ARMV6_M_ARMV8_M_BASELINE */
@@ -109,6 +126,22 @@ static ALWAYS_INLINE void arch_irq_unlock(unsigned int key)
 		return;
 	}
 	__enable_irq();
+#elif defined(CONFIG_CPU_ARM9)
+	unsigned int tmp;
+
+	if (key != 0U) {
+		return;
+	}
+	/* ARMv5 has no CPSIE: clear the I bit through CPSR. */
+	/* clang-format off */
+	__asm__ volatile(
+		"mrs %0, cpsr\n\t"
+		"bic %0, %0, #" STRINGIFY(I_BIT) "\n\t"
+		"msr cpsr_c, %0"
+		: "=&r"(tmp)
+		:
+		: "memory", "cc");
+	/* clang-format on */
 #else
 #error Unknown ARM architecture
 #endif /* CONFIG_ARMV6_M_ARMV8_M_BASELINE */
@@ -133,6 +166,11 @@ static ALWAYS_INLINE bool arch_cpu_irqs_are_enabled(void)
 	unsigned int cpsr;
 
 	__asm__ volatile("mrs %0, cpsr" : "=r" (cpsr));
+	return (cpsr & I_BIT) == 0U;
+#elif defined(CONFIG_CPU_ARM9)
+	unsigned int cpsr;
+
+	__asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
 	return (cpsr & I_BIT) == 0U;
 #else
 #error Unknown ARM architecture

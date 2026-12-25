@@ -184,6 +184,12 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_SREQ_SET_INTERFACE		0x0B
 /** Synch Frame request. */
 #define USB_SREQ_SYNCH_FRAME		0x0C
+
+/** Standard Device Request SET_SEL (SuperSpeed) */
+#define USB_SREQ_SET_SEL		0x30
+
+/** Standard Device Request SET_ISOCH_DELAY (SuperSpeed) */
+#define USB_SREQ_SET_ISOCH_DELAY	0x31
 /** @} */
 
 /**
@@ -222,6 +228,8 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_DESC_BOS			15
 /** Device capability descriptor type. */
 #define USB_DESC_DEVICE_CAPABILITY	16
+/** SuperSpeed endpoint companion descriptor type. */
+#define USB_DESC_SS_ENDPOINT_COMPANION	0x30
 /** @} */
 
 /**
@@ -250,6 +258,10 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_SFS_REMOTE_WAKEUP		0x01
 /** Test mode feature selector. */
 #define USB_SFS_TEST_MODE		0x02
+/** U1 enable feature selector (USB 3.2, Table 9-7). */
+#define USB_SFS_U1_ENABLE		0x30
+/** U2 enable feature selector (USB 3.2, Table 9-7). */
+#define USB_SFS_U2_ENABLE		0x31
 /** @} */
 
 /**
@@ -276,6 +288,27 @@ static inline bool usb_reqtype_is_to_device(const struct usb_setup_packet *setup
 #define USB_GET_STATUS_SELF_POWERED	BIT(0)
 /** Remote wakeup status bit. */
 #define USB_GET_STATUS_REMOTE_WAKEUP	BIT(1)
+/** U1 enable status bit (USB 3.2, Figure 9-4). */
+#define USB_GET_STATUS_U1_ENABLE	BIT(2)
+/** U2 enable status bit (USB 3.2, Figure 9-4). */
+#define USB_GET_STATUS_U2_ENABLE	BIT(3)
+/** @} */
+
+/**
+ * @name SuperSpeed function suspend. See USB 3.2 Table 9-7, Table 9-9 and
+ * Figure 9-5.
+ * @{
+ */
+/** Function suspend feature selector (interface recipient) */
+#define USB_SFS_FUNCTION_SUSPEND	0x00
+/** Suspend option in the upper byte of wIndex: low power suspend state */
+#define USB_SFS_FUNCTION_SUSPEND_LP	BIT(8)
+/** Suspend option in the upper byte of wIndex: function remote wake enabled */
+#define USB_SFS_FUNCTION_SUSPEND_RW	BIT(9)
+/** Interface GetStatus response: function remote wake capable */
+#define USB_GET_STATUS_FUNCTION_RW_CAP	BIT(0)
+/** Interface GetStatus response: function remote wakeup enabled */
+#define USB_GET_STATUS_FUNCTION_RW	BIT(1)
 /** @} */
 
 /**
@@ -447,6 +480,20 @@ struct usb_ep_descriptor {
 	uint8_t bInterval;
 } __packed;
 
+/** SuperSpeed Endpoint Companion Descriptor (USB 3.2 9.6.7) */
+struct usb_ss_ep_companion_descriptor {
+	/** Descriptor length. */
+	uint8_t bLength;
+	/** Descriptor type. */
+	uint8_t bDescriptorType;
+	/** Packets the endpoint can send or receive in a burst, minus one. */
+	uint8_t bMaxBurst;
+	/** Bulk: streams; isochronous: Mult. */
+	uint8_t bmAttributes;
+	/** Periodic endpoints: total bytes per service interval. */
+	uint16_t wBytesPerInterval;
+} __packed;
+
 /**
  * USB Unicode (UTF16LE) String Descriptor. See Table 9-15 of the specification.
  */
@@ -533,6 +580,9 @@ struct usb_association_descriptor {
 #define USB_SRN_2_0_1			0x0201
 /** USB 2.1 specification release number. */
 #define USB_SRN_2_1			0x0210
+
+/** USB 3.1 specification release number, for Enhanced SuperSpeed devices. */
+#define USB_SRN_3_1			0x0310
 /** @} */
 
 /**

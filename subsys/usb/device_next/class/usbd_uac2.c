@@ -96,6 +96,7 @@ struct uac2_cfg {
 	struct usbd_class_data *const c_data;
 	const struct usb_desc_header *const *fs_descriptors;
 	const struct usb_desc_header *const *hs_descriptors;
+	const struct usb_desc_header *const *ss_descriptors;
 	/* Entity 1 type is at entity_types[0] */
 	const entity_type_t *entity_types;
 	/* Array of indexes to data endpoint descriptor in descriptors set.
@@ -105,6 +106,9 @@ struct uac2_cfg {
 	const uint16_t *ep_indexes;
 	/* Same as ep_indexes, but for explicit feedback endpoints. */
 	const uint16_t *fb_indexes;
+	/* The same as ep_indexes and fb_indexes, in ss_descriptors */
+	const uint16_t *ss_ep_indexes;
+	const uint16_t *ss_fb_indexes;
 	/* First AudioStreaming interface Terminal ID is at as_terminals[0]. */
 	const uint8_t *as_terminals;
 	/* Number of interfaces (ep_indexes, fb_indexes and as_terminals size) */
@@ -125,6 +129,30 @@ static entity_type_t id_type(struct usbd_class_data *const c_data, uint8_t id)
 	return ENTITY_TYPE_INVALID;
 }
 
+/* Descriptors and endpoint indexes for the current bus speed */
+static const struct usb_desc_header *const *get_descriptors(struct usbd_class_data *const c_data,
+							    const uint16_t **ep_indexes,
+							    const uint16_t **fb_indexes)
+{
+	const struct device *dev = usbd_class_get_private(c_data);
+	const struct uac2_cfg *cfg = dev->config;
+
+	switch (usbd_bus_speed(c_data->uds_ctx)) {
+	case USBD_SPEED_FS:
+		*ep_indexes = cfg->ep_indexes;
+		*fb_indexes = cfg->fb_indexes;
+		return cfg->fs_descriptors;
+	case USBD_SPEED_SS:
+		*ep_indexes = cfg->ss_ep_indexes;
+		*fb_indexes = cfg->ss_fb_indexes;
+		return cfg->ss_descriptors;
+	default:
+		*ep_indexes = cfg->ep_indexes;
+		*fb_indexes = cfg->fb_indexes;
+		return cfg->hs_descriptors;
+	}
+}
+
 static const struct usb_ep_descriptor *
 get_as_data_ep(struct usbd_class_data *const c_data, int as_idx)
 {
@@ -132,19 +160,36 @@ get_as_data_ep(struct usbd_class_data *const c_data, int as_idx)
 	const struct uac2_cfg *cfg = dev->config;
 	const struct usb_desc_header *desc = NULL;
 	const struct usb_desc_header *const *descriptors;
+	const uint16_t *ep_indexes, *fb_indexes;
 
-	if (usbd_bus_speed(c_data->uds_ctx) == USBD_SPEED_FS) {
-		descriptors = cfg->fs_descriptors;
-	} else {
-		descriptors = cfg->hs_descriptors;
-	}
+	descriptors = get_descriptors(c_data, &ep_indexes, &fb_indexes);
 
-	if ((as_idx >= 0) && (as_idx < cfg->num_ifaces) &&
-	    cfg->ep_indexes[as_idx] && descriptors) {
-		desc = descriptors[cfg->ep_indexes[as_idx]];
+	if ((as_idx >= 0) && (as_idx < cfg->num_ifaces) && ep_indexes[as_idx] && descriptors) {
+		desc = descriptors[ep_indexes[as_idx]];
 	}
 
 	return (const struct usb_ep_descriptor *)desc;
+}
+
+/*
+ * Bytes per service interval of a data endpoint: at SuperSpeed from the
+ * companion descriptor, the next one in the descriptor set.
+ */
+static uint16_t get_as_data_ep_size(struct usbd_class_data *const c_data, int as_idx,
+				    const struct usb_ep_descriptor *const data_ep)
+{
+	if (usbd_bus_speed(c_data->uds_ctx) == USBD_SPEED_SS) {
+		const struct usb_ss_ep_companion_descriptor *comp;
+		const struct usb_desc_header *const *descriptors;
+		const uint16_t *ep_indexes, *fb_indexes;
+
+		descriptors = get_descriptors(c_data, &ep_indexes, &fb_indexes);
+		comp = (const void *)descriptors[ep_indexes[as_idx] + 1];
+
+		return sys_le16_to_cpu(comp->wBytesPerInterval);
+	}
+
+	return sys_le16_to_cpu(data_ep->wMaxPacketSize);
 }
 
 static const struct usb_ep_descriptor *
@@ -154,16 +199,12 @@ get_as_feedback_ep(struct usbd_class_data *const c_data, int as_idx)
 	const struct uac2_cfg *cfg = dev->config;
 	const struct usb_desc_header *desc = NULL;
 	const struct usb_desc_header *const *descriptors;
+	const uint16_t *ep_indexes, *fb_indexes;
 
-	if (usbd_bus_speed(c_data->uds_ctx) == USBD_SPEED_FS) {
-		descriptors = cfg->fs_descriptors;
-	} else {
-		descriptors = cfg->hs_descriptors;
-	}
+	descriptors = get_descriptors(c_data, &ep_indexes, &fb_indexes);
 
-	if ((as_idx < cfg->num_ifaces) && cfg->fb_indexes[as_idx] &&
-	    descriptors) {
-		desc = descriptors[cfg->fb_indexes[as_idx]];
+	if ((as_idx < cfg->num_ifaces) && fb_indexes[as_idx] && descriptors) {
+		desc = descriptors[fb_indexes[as_idx]];
 	}
 
 	return (const struct usb_ep_descriptor *)desc;
@@ -243,6 +284,9 @@ void usbd_uac2_set_ops(const struct device *dev,
 				 */
 				desc = (const struct usb_ep_descriptor *)
 					       cfg->hs_descriptors[ep_idx];
+			} else if (cfg->ss_descriptors != NULL) {
+				desc = (const struct usb_ep_descriptor *)
+					       cfg->ss_descriptors[cfg->ss_ep_indexes[i]];
 			}
 
 			if (desc != NULL) {
@@ -465,6 +509,7 @@ void uac2_update(struct usbd_class_data *const c_data,
 	const struct usb_desc_header *const *descriptors;
 	const struct usb_association_descriptor *iad;
 	const struct usb_ep_descriptor *data_ep, *fb_ep;
+	const uint16_t *ep_indexes, *fb_indexes;
 	uint8_t as_idx;
 	bool microframes;
 
@@ -472,14 +517,10 @@ void uac2_update(struct usbd_class_data *const c_data,
 
 	/* Audio class is forbidden on Low-Speed, therefore the only possibility
 	 * for not using microframes is when device operates at Full-Speed.
+	 * SuperSpeed has the 125 us bus intervals of High-Speed.
 	 */
-	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_FS) {
-		microframes = false;
-		descriptors = cfg->fs_descriptors;
-	} else {
-		microframes = true;
-		descriptors = cfg->hs_descriptors;
-	}
+	microframes = usbd_bus_speed(uds_ctx) != USBD_SPEED_FS;
+	descriptors = get_descriptors(c_data, &ep_indexes, &fb_indexes);
 
 	if (!descriptors) {
 		return;
@@ -516,7 +557,7 @@ void uac2_update(struct usbd_class_data *const c_data,
 
 	if (USB_EP_DIR_IS_OUT(data_ep->bEndpointAddress)) {
 		schedule_iso_out_read(c_data, data_ep->bEndpointAddress,
-				      sys_le16_to_cpu(data_ep->wMaxPacketSize),
+				      get_as_data_ep_size(c_data, as_idx, data_ep),
 				      cfg->as_terminals[as_idx]);
 
 		fb_ep = get_as_feedback_ep(c_data, as_idx);
@@ -888,8 +929,8 @@ static void uac2_sof(struct usbd_class_data *const c_data)
 		data_ep = get_as_data_ep(c_data, as_idx);
 		if (data_ep && USB_EP_DIR_IS_OUT(data_ep->bEndpointAddress)) {
 			schedule_iso_out_read(c_data, data_ep->bEndpointAddress,
-				sys_le16_to_cpu(data_ep->wMaxPacketSize),
-				cfg->as_terminals[as_idx]);
+					      get_as_data_ep_size(c_data, as_idx, data_ep),
+					      cfg->as_terminals[as_idx]);
 		}
 
 		/* Skip interfaces without explicit feedback endpoint */
@@ -926,6 +967,10 @@ static const void *uac2_get_desc(struct usbd_class_data *const c_data,
 	struct device *dev = usbd_class_get_private(c_data);
 	const struct uac2_cfg *cfg = dev->config;
 
+	if (USBD_SUPPORTS_SUPER_SPEED && speed == USBD_SPEED_SS) {
+		return cfg->ss_descriptors;
+	}
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return cfg->hs_descriptors;
 	}
@@ -938,8 +983,7 @@ static void uac2_disable(struct usbd_class_data *const c_data)
 	const struct device *dev = usbd_class_get_private(c_data);
 	struct uac2_ctx *ctx = dev->data;
 	const struct uac2_cfg *cfg = dev->config;
-	const bool microframes =
-		USBD_SUPPORTS_HIGH_SPEED && usbd_bus_speed(c_data->uds_ctx) == USBD_SPEED_HS;
+	const bool microframes = usbd_bus_speed(c_data->uds_ctx) != USBD_SPEED_FS;
 	atomic_val_t as_active;
 
 	as_active = atomic_clear(&ctx->as_active);
@@ -991,15 +1035,31 @@ static const struct usbd_class_api uac2_api = {
 		ENTITY_TYPE_INVALID						\
 	))									\
 	, /* Comma here causes unknown types to fail at compile time */
+#define UAC2_ALLOWED_AT_USB2_SPEED(node)					\
+	UTIL_OR(UAC2_ALLOWED_AT_FULL_SPEED(node), UAC2_ALLOWED_AT_HIGH_SPEED(node))
 #define DEFINE_AS_EP_INDEXES(node)						\
 	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
-		COND_CODE_1(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node),		\
+		COND_CODE_1(UTIL_AND(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node),	\
+			UAC2_ALLOWED_AT_USB2_SPEED(DT_PARENT(node))),		\
 			(UAC2_DESCRIPTOR_AS_DATA_EP_INDEX(node),), (0,))	\
 	))
 #define DEFINE_AS_FB_INDEXES(node)						\
 	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
-		COND_CODE_1(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node),		\
+		COND_CODE_1(UTIL_AND(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node),	\
+			UAC2_ALLOWED_AT_USB2_SPEED(DT_PARENT(node))),		\
 			(UAC2_DESCRIPTOR_AS_FEEDBACK_EP_INDEX(node),), (0,))	\
+	))
+#define DEFINE_AS_SS_EP_INDEXES(node)						\
+	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
+		COND_CODE_1(UTIL_AND(AS_HAS_ISOCHRONOUS_DATA_ENDPOINT(node),	\
+			UAC2_ALLOWED_AT_SUPER_SPEED(DT_PARENT(node))),		\
+			(UAC2_SS_DESCRIPTOR_AS_DATA_EP_INDEX(node),), (0,))	\
+	))
+#define DEFINE_AS_SS_FB_INDEXES(node)						\
+	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
+		COND_CODE_1(UTIL_AND(AS_HAS_EXPLICIT_FEEDBACK_ENDPOINT(node),	\
+			UAC2_ALLOWED_AT_SUPER_SPEED(DT_PARENT(node))),		\
+			(UAC2_SS_DESCRIPTOR_AS_FEEDBACK_EP_INDEX(node),), (0,))	\
 	))
 #define DEFINE_AS_TERMINALS(node)						\
 	IF_ENABLED(DT_NODE_HAS_COMPAT(node, zephyr_uac2_audio_streaming), (	\
@@ -1024,6 +1084,12 @@ static const struct usbd_class_api uac2_api = {
 	static const uint16_t fb_indexes_##i[] = {				\
 		DT_INST_FOREACH_CHILD_STATUS_OKAY(i, DEFINE_AS_FB_INDEXES)	\
 	};									\
+	static const uint16_t ss_ep_indexes_##i[] = {				\
+		DT_INST_FOREACH_CHILD_STATUS_OKAY(i, DEFINE_AS_SS_EP_INDEXES)	\
+	};									\
+	static const uint16_t ss_fb_indexes_##i[] = {				\
+		DT_INST_FOREACH_CHILD_STATUS_OKAY(i, DEFINE_AS_SS_FB_INDEXES)	\
+	};									\
 	static const uint8_t as_terminals_##i[] = {				\
 		DT_INST_FOREACH_CHILD_STATUS_OKAY(i, DEFINE_AS_TERMINALS)	\
 	};									\
@@ -1041,6 +1107,10 @@ static const struct usbd_class_api uac2_api = {
 		static const struct usb_desc_header *const uac2_hs_desc_##inst[] =	\
 			UAC2_HS_DESCRIPTOR_PTRS_ARRAY(DT_DRV_INST(inst));	\
 	))									\
+	IF_ENABLED(UAC2_ALLOWED_AT_SUPER_SPEED(DT_DRV_INST(inst)), (		\
+		static const struct usb_desc_header *const uac2_ss_desc_##inst[] =	\
+			UAC2_SS_DESCRIPTOR_PTRS_ARRAY(DT_DRV_INST(inst));	\
+	))									\
 	USBD_DEFINE_CLASS(uac2_##inst, &uac2_api,				\
 			  (void *)DEVICE_DT_GET(DT_DRV_INST(inst)), NULL);	\
 	DEFINE_LOOKUP_TABLES(inst)						\
@@ -1054,9 +1124,15 @@ static const struct usbd_class_api uac2_api = {
 			(.hs_descriptors = uac2_hs_desc_##inst,),		\
 			(.hs_descriptors = NULL,)				\
 		)								\
+		COND_CODE_1(UAC2_ALLOWED_AT_SUPER_SPEED(DT_DRV_INST(inst)),	\
+			(.ss_descriptors = uac2_ss_desc_##inst,),		\
+			(.ss_descriptors = NULL,)				\
+		)								\
 		.entity_types = entity_types_##inst,				\
 		.ep_indexes = ep_indexes_##inst,				\
 		.fb_indexes = fb_indexes_##inst,				\
+		.ss_ep_indexes = ss_ep_indexes_##inst,				\
+		.ss_fb_indexes = ss_fb_indexes_##inst,				\
 		.as_terminals = as_terminals_##inst,				\
 		.num_ifaces = ARRAY_SIZE(ep_indexes_##inst),			\
 		.num_entities = ARRAY_SIZE(entity_types_##inst),		\

@@ -1,0 +1,12 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * CYUSB3014: EZ-USB FX3 with 512 KB of system RAM (0x40000000-0x4007FFFF).
+ */
+
+#include <arm/infineon/fx3/fx3.dtsi>
+
+&sram0 {
+	reg = <0x40003000 (DT_SIZE_K(512) - DT_SIZE_K(12))>;
+};

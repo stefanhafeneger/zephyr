@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+family:
+  - name: infineon_fx3
+    series:
+      - name: fx3
+        socs:
+          - name: cyusb3014

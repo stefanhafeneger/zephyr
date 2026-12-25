@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 clock controller (GCTL clock registers).
+
+  All peripheral clocks are derived from the PLL system clock, which is the
+  reference clock (clocks) multiplied by the PLL feedback divider. The clock
+  cell selects a clock; see dt-bindings/clock/infineon_fx3_clock.h.
+
+  The driver sets the PLL and the CPU, DMA and MMIO bus dividers at boot
+  from the properties below (TRM 10.4.11, 10.4.12); the defaults are the
+  values the SDK uses.
+
+compatible: "infineon,fx3-clock"
+
+include: [clock-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  clocks:
+    required: true
+
+  "#clock-cells":
+    const: 1
+
+  system-clock-frequency:
+    type: int
+    default: 384000000
+    enum: [384000000, 403200000]
+    description: |
+      PLL system clock (sys_clk_pll) in Hz: the reference clock times the
+      PLL feedback divider (20 or 21 from 19.2 MHz). The TRM names 384 MHz
+      as the tested frequency; the SDK offers 403.2 MHz for a 32-bit GPIF
+      at 100 MHz, which may overflow its DMA at 384 MHz.
+
+  cpu-clock-divider:
+    type: int
+    default: 2
+    description: |
+      CPU clock = system clock / this (2-16): 192 MHz with the defaults.
+
+  dma-clock-divider:
+    type: int
+    default: 2
+    description: |
+      DMA bus clock = CPU clock / this (2-16).
+
+  mmio-clock-divider:
+    type: int
+    default: 2
+    description: |
+      MMIO register bus clock = CPU clock / this (2-16); a multiple of
+      dma-clock-divider.
+
+  clkin32-connected:
+    type: boolean
+    description: |
+      A 32768 Hz clock is connected to CLKIN_32, for the always-on watchdog
+      timers (the system timer) and the standby logic. Without it the
+      driver derives a backup clock from the reference clock whenever the
+      boot ROM has not (it does not after a HARD_RESET_N reset).
+
+  i2s-mclk-frequency:
+    type: int
+    description: |
+      Frequency in Hz of an external master clock on I2S_MCLK (GPIO57).
+      When set, I2S_MCLK is an input and is the I2S core clock (4x the bit
+      clock) instead of a divided PLL clock (TRM 10.4.20 MCLK_IN; it is not
+      divided, as measured on hardware). The frame rate is then fixed by
+      it: MCLK / 128 for 16-bit samples, MCLK / 256 for 24- and 32-bit ones,
+      and i2s_configure() fails for any other rate. For high-quality audio
+      the TRM recommends such a clock (8.8.2). The pin's pinctrl is the same
+      as for the output. Unset: I2S_MCLK is an output, the core clock.
+
+clock-cells:
+  - id

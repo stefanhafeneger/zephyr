@@ -22,6 +22,7 @@ USBD_DEVICE_DEFINE(dfu_usbd,
 USBD_DESC_LANG_DEFINE(sample_lang);
 USBD_DESC_CONFIG_DEFINE(fs_cfg_desc, "DFU FS Configuration");
 USBD_DESC_CONFIG_DEFINE(hs_cfg_desc, "DFU HS Configuration");
+USBD_DESC_CONFIG_DEFINE(ss_cfg_desc, "DFU SS Configuration");
 
 static const uint8_t attributes = (IS_ENABLED(CONFIG_SAMPLE_USBD_SELF_POWERED) ?
 				   USB_SCD_SELF_POWERED : 0) |
@@ -36,6 +37,11 @@ USBD_CONFIGURATION_DEFINE(sample_fs_config,
 USBD_CONFIGURATION_DEFINE(sample_hs_config,
 			  attributes,
 			  CONFIG_SAMPLE_USBD_MAX_POWER, &hs_cfg_desc);
+
+/* SuperSpeed configuration, bMaxPower in 8 mA units (USB 3.2, 9.6.3) */
+USBD_CONFIGURATION_DEFINE(sample_ss_config,
+			  attributes,
+			  DIV_ROUND_UP(CONFIG_SAMPLE_USBD_MAX_POWER, 4), &ss_cfg_desc);
 
 static void switch_to_dfu_mode(struct usbd_context *const ctx);
 
@@ -218,7 +224,23 @@ static void switch_to_dfu_mode(struct usbd_context *const ctx)
 		return;
 	}
 
-	if (usbd_caps_speed(&dfu_usbd) == USBD_SPEED_HS) {
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_caps_speed(&dfu_usbd) == USBD_SPEED_SS) {
+		err = usbd_add_configuration(&dfu_usbd, USBD_SPEED_SS, &sample_ss_config);
+		if (err) {
+			LOG_ERR("Failed to add SuperSpeed configuration");
+			return;
+		}
+
+		err = usbd_register_class(&dfu_usbd, "dfu_dfu", USBD_SPEED_SS, 1);
+		if (err) {
+			LOG_ERR("Failed to add register classes");
+			return;
+		}
+
+		usbd_device_set_code_triple(&dfu_usbd, USBD_SPEED_SS, 0, 0, 0);
+	}
+
+	if (USBD_SUPPORTS_HIGH_SPEED && usbd_caps_speed(&dfu_usbd) >= USBD_SPEED_HS) {
 		err = usbd_add_configuration(&dfu_usbd, USBD_SPEED_HS, &sample_hs_config);
 		if (err) {
 			LOG_ERR("Failed to add High-Speed configuration");

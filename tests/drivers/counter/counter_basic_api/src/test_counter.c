@@ -202,6 +202,9 @@ static const struct device *const devices[] = {
 #ifdef CONFIG_COUNTER_INFINEON_TCPWM
 	DEVS_FOR_DT_COMPAT(infineon_tcpwm_counter)
 #endif
+#ifdef CONFIG_COUNTER_INFINEON_FX3
+	DEVS_FOR_DT_COMPAT(infineon_fx3_counter)
+#endif
 #ifdef CONFIG_COUNTER_MCHP_G1_TCC
 	DEVS_FOR_DT_COMPAT(microchip_tcc_g1_counter)
 #endif

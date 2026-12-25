@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 serial-peripheral (LPP) DMA adapter.
+
+  A channel is one of the adapter's eight sockets, each tied to one
+  peripheral and direction: 0 I2S left, 1 I2S right, 2 I2C TX, 3 UART TX,
+  4 SPI TX, 5 I2C RX, 6 UART RX, 7 SPI RX. The cell is the socket number,
+  for example dmas = <&lpp_dma 0>.
+
+compatible: "infineon,fx3-dma"
+
+include: dma-controller.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  dma-channels:
+    const: 8
+
+  "#dma-cells":
+    const: 1
+
+dma-cells:
+  - channel

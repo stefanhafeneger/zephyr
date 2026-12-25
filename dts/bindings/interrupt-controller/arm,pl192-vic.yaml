@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  ARM PrimeCell PL192 Vectored Interrupt Controller (VIC).
+
+  The first interrupt cell is the source (0-31), the second its priority
+  (0 highest, 15 lowest).
+
+compatible: "arm,pl192-vic"
+
+include: [interrupt-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+
+  "#interrupt-cells":
+    type: int
+    const: 2
+
+interrupt-cells:
+  - irq
+  - priority

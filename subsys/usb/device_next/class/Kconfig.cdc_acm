@@ -40,6 +40,7 @@ config USBD_CDC_ACM_WORKQUEUE_PRIORITY
 config USBD_CDC_ACM_TX_BUF_SIZE
 	int "Size of one TX FIFO buffer"
 	range 64 $(UINT16_MAX)
+	default 1024 if USBD_MAX_SPEED_SUPER
 	default 512 if USBD_MAX_SPEED_HIGH
 	default 64
 	help
@@ -47,7 +48,8 @@ config USBD_CDC_ACM_TX_BUF_SIZE
 	  endpoint maximum packet size. A larger buffer reduces the number of
 	  transfers and the stack overhead per byte, mostly on full-speed
 	  devices, but leaves fewer buffers in the TX FIFO. The tx-fifo-size
-	  property must hold at least two buffers.
+	  property must hold at least two buffers, so at SuperSpeed it has
+	  to be at least 2048.
 
 config USBD_CDC_ACM_TX_DELAY_MS
 	int

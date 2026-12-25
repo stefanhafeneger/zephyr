@@ -40,6 +40,7 @@ IF_ENABLED(CONFIG_HWINFO, (USBD_DESC_SERIAL_NUMBER_DEFINE(sample_sn)));
 
 USBD_DESC_CONFIG_DEFINE(fs_cfg_desc, "FS Configuration");
 USBD_DESC_CONFIG_DEFINE(hs_cfg_desc, "HS Configuration");
+USBD_DESC_CONFIG_DEFINE(ss_cfg_desc, "SS Configuration");
 
 /* doc configuration instantiation start */
 static const uint8_t attributes = (IS_ENABLED(CONFIG_SAMPLE_USBD_SELF_POWERED) ?
@@ -56,6 +57,10 @@ USBD_CONFIGURATION_DEFINE(sample_fs_config,
 USBD_CONFIGURATION_DEFINE(sample_hs_config,
 			  attributes,
 			  CONFIG_SAMPLE_USBD_MAX_POWER, &hs_cfg_desc);
+
+/* SuperSpeed configuration, bMaxPower in 8 mA units (USB 3.2, 9.6.3) */
+USBD_CONFIGURATION_DEFINE(sample_ss_config, attributes,
+			  DIV_ROUND_UP(CONFIG_SAMPLE_USBD_MAX_POWER, 4), &ss_cfg_desc);
 /* doc configuration instantiation end */
 
 #if CONFIG_SAMPLE_USBD_20_EXTENSION_DESC
@@ -127,8 +132,23 @@ struct usbd_context *sample_usbd_setup_device(usbd_msg_cb_t msg_cb)
 	}
 	/* doc add string descriptor end */
 
-	if (USBD_SUPPORTS_HIGH_SPEED &&
-	    usbd_caps_speed(&sample_usbd) == USBD_SPEED_HS) {
+	if (USBD_SUPPORTS_SUPER_SPEED && usbd_caps_speed(&sample_usbd) == USBD_SPEED_SS) {
+		err = usbd_add_configuration(&sample_usbd, USBD_SPEED_SS, &sample_ss_config);
+		if (err) {
+			LOG_ERR("Failed to add SuperSpeed configuration");
+			return NULL;
+		}
+
+		err = usbd_register_all_classes(&sample_usbd, USBD_SPEED_SS, 1, blocklist);
+		if (err) {
+			LOG_ERR("Failed to add register classes");
+			return NULL;
+		}
+
+		sample_fix_code_triple(&sample_usbd, USBD_SPEED_SS);
+	}
+
+	if (USBD_SUPPORTS_HIGH_SPEED && usbd_caps_speed(&sample_usbd) >= USBD_SPEED_HS) {
 		err = usbd_add_configuration(&sample_usbd, USBD_SPEED_HS,
 					     &sample_hs_config);
 		if (err) {

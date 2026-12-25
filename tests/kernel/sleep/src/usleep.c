@@ -55,6 +55,11 @@
  * up to 60 us to synchronize ETXRST into the timer clock domain.
  */
 #define MAXIMUM_SHORTEST_TICKS k_us_to_ticks_ceil32(150 + 60)
+#elif defined(CONFIG_INFINEON_FX3_TIMER)
+/* The Infineon EZ-USB FX3 timer can only interrupt about 5 counts of its
+ * 32 kHz clock after it is re-armed, so the shortest sleep takes about 6 ticks.
+ */
+#define MAXIMUM_SHORTEST_TICKS 4
 #else
 #define MAXIMUM_SHORTEST_TICKS 1
 #endif

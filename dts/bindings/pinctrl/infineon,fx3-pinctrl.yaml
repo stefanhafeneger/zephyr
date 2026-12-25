@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 pin controller (GCTL_IOMATRIX and GCTL_GPIO_SIMPLE).
+
+  The serial peripherals (UART, SPI, I2S) use pins GPIO46-57. Their functions
+  are selected together, so the driver picks the setting that provides every
+  function requested by the devices' pinctrl states.
+
+  FX3_FUNC_GPIF selects the GPIF II function of GPIO0-29 (PIB_DQ0-15,
+  PIB_CLK, PIB_CTL0-12), GPIO33-44 (PIB_DQ16-27) and GPIO46-49
+  (PIB_DQ28-31). PIB_DQ28-31 leave the UART on GPIO53-56 and I2S on
+  GPIO50-52, and rule out SPI.
+
+  Each group may also set the pins' weak pulls (bias-pull-up, bias-pull-down
+  or bias-disable, the default) and the drive strength of their I/O power
+  domain (drive-strength). The FX3 has one drive strength setting per domain
+  (VIO1: GPIO0-32, VIO2: 33-45, VIO3: 46-52, VIO4: 53-57), so groups in the
+  same domain should agree; the last one applied wins.
+
+  Example, UART on GPIO55 (TX) and GPIO56 (RX):
+
+    #include <zephyr/dt-bindings/pinctrl/infineon-fx3-pinctrl.h>
+
+    &pinctrl {
+      uart0_default: uart0_default {
+        group1 {
+          pinmux = <FX3_PINMUX(55, FX3_FUNC_UART_TX)>,
+                   <FX3_PINMUX(56, FX3_FUNC_UART_RX)>;
+          bias-pull-up;
+        };
+      };
+    };
+
+compatible: "infineon,fx3-pinctrl"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+child-binding:
+  description: Each child node defines the configuration for a particular state.
+  child-binding:
+    description: The grandchild nodes group pins.
+    include:
+      - name: pincfg-node.yaml
+        property-allowlist:
+          - bias-disable
+          - bias-pull-up
+          - bias-pull-down
+    properties:
+      pinmux:
+        required: true
+        type: array
+        description: Pins of this group, as FX3_PINMUX(gpio, function).
+      drive-strength:
+        type: string
+        enum:
+          - "quarter"
+          - "three-quarter"
+          - "half"
+          - "full"
+        description: |
+          Drive strength of the I/O power domain of the group's pins (GCTL_DS,
+          FX3 TRM 10.4.4). The enum order matches the register values 0-3.
+          Unset: left as it is.

@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX3 USB device controller, the USB 2.0 device function of
+  the USB interface block (UIB).
+
+  The first register range is the UIB block with its egress (IN) DMA
+  sockets, the second the ingress (OUT) DMA adapter (UIBIN). Endpoint n of
+  each direction uses socket n of its adapter.
+
+compatible: "infineon,fx3-udc"
+
+include: usb-ep.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+    description: USB_DMA, USB_CORE and GCTL_POWER (VIC sources 8, 9 and 21)
+
+  num-bidir-endpoints:
+    default: 16

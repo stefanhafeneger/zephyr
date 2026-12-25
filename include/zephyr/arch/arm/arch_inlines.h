@@ -8,6 +8,9 @@
 #define ZEPHYR_INCLUDE_ARCH_ARM_ARCH_INLINES_H
 
 #include <zephyr/kernel_structs.h>
+/* ARMv5 has no TPIDRURO (GCC reads the thread pointer in software for the
+ * ARM926EJ-S), so ARM9 uses the single-CPU fallback below.
+ */
 #if defined(CONFIG_CPU_AARCH32_CORTEX_R) || defined(CONFIG_CPU_AARCH32_CORTEX_A)
 #include <zephyr/arch/arm/cortex_a_r/lib_helpers.h>
 #include <zephyr/arch/arm/cortex_a_r/tpidruro.h>

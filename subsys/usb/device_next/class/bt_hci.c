@@ -55,6 +55,7 @@ LOG_MODULE_REGISTER(bt_hci, CONFIG_USBD_BT_HCI_LOG_LEVEL);
 #define BT_HCI_EP_MPS_EVENTS		16
 #define BT_HCI_EP_FS_MPS_ACL_DATA	64
 #define BT_HCI_EP_HS_MPS_ACL_DATA	512
+#define BT_HCI_EP_SS_MPS_ACL_DATA	1024
 #define BT_HCI_EP_MPS_VOICE		9
 
 #define BT_HCI_EP_INTERVAL_EVENTS	1
@@ -107,6 +108,22 @@ struct usbd_bt_hci_desc {
 	struct usb_ep_descriptor if1_1_iso_in_ep;
 	struct usb_ep_descriptor if1_1_iso_out_ep;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	/*
+	 * Each SuperSpeed endpoint is followed by its companion (USB 3.2,
+	 * 9.6.7). Only the bulk endpoints differ from the ones above.
+	 */
+	struct usb_ss_ep_companion_descriptor if0_int_comp;
+	struct usb_ep_descriptor if0_ss_in_ep;
+	struct usb_ss_ep_companion_descriptor if0_ss_in_comp;
+	struct usb_ep_descriptor if0_ss_out_ep;
+	struct usb_ss_ep_companion_descriptor if0_ss_out_comp;
+	struct usb_ss_ep_companion_descriptor if1_0_iso_in_comp;
+	struct usb_ss_ep_companion_descriptor if1_0_iso_out_comp;
+	struct usb_ss_ep_companion_descriptor if1_1_iso_in_comp;
+	struct usb_ss_ep_companion_descriptor if1_1_iso_out_comp;
+#endif
+
 	struct usb_desc_header nil_desc;
 };
 
@@ -115,6 +132,7 @@ struct bt_hci_data {
 	struct usbd_bt_hci_desc *const desc;
 	const struct usb_desc_header *const *const fs_desc;
 	const struct usb_desc_header *const *const hs_desc;
+	const struct usb_desc_header *const *const ss_desc;
 	uint16_t out_rem;
 	atomic_t state;
 };
@@ -140,6 +158,12 @@ static uint8_t bt_hci_get_bulk_in(struct usbd_class_data *const c_data)
 	struct bt_hci_data *data = usbd_class_get_private(c_data);
 	struct usbd_bt_hci_desc *desc = data->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_ss_in_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_hs_in_ep.bEndpointAddress;
@@ -154,6 +178,12 @@ static uint8_t bt_hci_get_bulk_out(struct usbd_class_data *const c_data)
 	struct bt_hci_data *data = usbd_class_get_private(c_data);
 	struct usbd_bt_hci_desc *desc = data->desc;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return desc->if0_ss_out_ep.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return desc->if0_hs_out_ep.bEndpointAddress;
@@ -165,6 +195,11 @@ static uint8_t bt_hci_get_bulk_out(struct usbd_class_data *const c_data)
 static size_t bt_hci_get_bulk_mps(struct usbd_class_data *const c_data)
 {
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(c_data);
+
+	if (USBD_SUPPORTS_SUPER_SPEED &&
+	    usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return BT_HCI_EP_SS_MPS_ACL_DATA;
+	}
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -491,6 +526,12 @@ static const void *bt_hci_get_desc(struct usbd_class_data *const c_data,
 {
 	struct bt_hci_data *data = usbd_class_get_private(c_data);
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (speed == USBD_SPEED_SS) {
+		return data->ss_desc;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return data->hs_desc;
 	}
@@ -513,6 +554,90 @@ static const struct usbd_class_api bt_hci_api = {
 	.control_to_dev = bt_hci_ctd,
 	.get_desc = bt_hci_get_desc,
 	.init = bt_hci_init,
+};
+
+#define BT_HCI_DESCRIPTOR_DEFINE_SS						\
+	.if0_int_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(BT_HCI_EP_MPS_EVENTS),	\
+	},									\
+										\
+	.if0_ss_in_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = BT_HCI_EP_ACL_DATA_IN,			\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(BT_HCI_EP_SS_MPS_ACL_DATA),	\
+		.bInterval = 0,							\
+	},									\
+										\
+	.if0_ss_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(0),			\
+	},									\
+										\
+	.if0_ss_out_ep = {							\
+		.bLength = sizeof(struct usb_ep_descriptor),			\
+		.bDescriptorType = USB_DESC_ENDPOINT,				\
+		.bEndpointAddress = BT_HCI_EP_ACL_DATA_OUT,			\
+		.bmAttributes = USB_EP_TYPE_BULK,				\
+		.wMaxPacketSize = sys_cpu_to_le16(BT_HCI_EP_SS_MPS_ACL_DATA),	\
+		.bInterval = 0,							\
+	},									\
+										\
+	.if0_ss_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(0),			\
+	},									\
+										\
+	.if1_0_iso_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(0),			\
+	},									\
+										\
+	.if1_0_iso_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(0),			\
+	},									\
+										\
+	.if1_1_iso_in_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(BT_HCI_EP_MPS_VOICE),	\
+	},									\
+										\
+	.if1_1_iso_out_comp = {							\
+		.bLength = sizeof(struct usb_ss_ep_companion_descriptor),	\
+		.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,		\
+		.wBytesPerInterval = sys_cpu_to_le16(BT_HCI_EP_MPS_VOICE),	\
+	},
+
+#define BT_HCI_SS_DESC_DEFINE(n)						\
+const static struct usb_desc_header *const bt_hci_ss_desc_##n[] = {		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.iad,			\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0,			\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_int_ep,			\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_int_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_ss_in_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_ss_in_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_ss_out_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if0_ss_out_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_0,			\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_0_iso_in_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_0_iso_in_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_0_iso_out_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_0_iso_out_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_1,			\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_1_iso_in_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_1_iso_in_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_1_iso_out_ep,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.if1_1_iso_out_comp,		\
+	(struct usb_desc_header *) &bt_hci_desc_##n.nil_desc,			\
 };
 
 #define BT_HCI_DESCRIPTOR_DEFINE(n)						\
@@ -644,6 +769,7 @@ static struct usbd_bt_hci_desc bt_hci_desc_##n = {				\
 		.bInterval = BT_HCI_EP_INTERVAL_VOICE,				\
 	},									\
 										\
+	COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED, (BT_HCI_DESCRIPTOR_DEFINE_SS), ()) \
 	.nil_desc = {								\
 		.bLength = 0,							\
 		.bDescriptorType = 0,						\
@@ -686,6 +812,8 @@ const static __maybe_unused struct usb_desc_header *const bt_hci_hs_desc_##n[] =
 		.fs_desc = bt_hci_fs_desc_##n,					\
 		.hs_desc = COND_CODE_1(USBD_SUPPORTS_HIGH_SPEED,		\
 				       (bt_hci_hs_desc_##n), (NULL)),		\
+		.ss_desc = COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,		\
+				       (bt_hci_ss_desc_##n), (NULL)),		\
 	};									\
 										\
 	USBD_DEFINE_CLASS(bt_hci_##n, &bt_hci_api,				\
@@ -696,6 +824,7 @@ const static __maybe_unused struct usb_desc_header *const bt_hci_hs_desc_##n[] =
  * but we are almost ready for it.
  */
 BT_HCI_DESCRIPTOR_DEFINE(0)
+IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (BT_HCI_SS_DESC_DEFINE(0)))
 BT_HCI_CLASS_DATA_DEFINE(0)
 
 static int bt_hci_preinit(void)

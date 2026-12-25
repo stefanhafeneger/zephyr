@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: Infineon EZ-USB FX3 I2C controller
+
+compatible: "infineon,fx3-i2c"
+
+include: i2c-controller.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+
+  clocks:
+    required: true
+
+  dmas:
+    description: |
+      Egress and ingress sockets of the serial-peripheral DMA adapter
+      (sockets 2 and 5), for data phases of 16 bytes or more. Without them
+      the driver uses register mode only.
+
+  dma-names:
+    description: '"tx", "rx"'

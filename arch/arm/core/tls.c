@@ -10,9 +10,9 @@
 #include <zephyr/app_memory/app_memdomain.h>
 #include <zephyr/sys/util.h>
 
-#ifdef CONFIG_CPU_CORTEX_M
+#if defined(CONFIG_CPU_CORTEX_M) || defined(CONFIG_CPU_AARCH32_ARM9)
 /*
- * Since Cortex-M does not have the thread ID or process ID
+ * Since Cortex-M and ARM9 do not have the thread ID or process ID
  * register needed to store TLS pointer at runtime for
  * toolchain to access thread data. Use a global variable
  * instead.

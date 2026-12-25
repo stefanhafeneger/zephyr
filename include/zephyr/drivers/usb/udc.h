@@ -36,6 +36,8 @@ enum udc_mps0 {
 struct udc_device_caps {
 	/** USB high speed capable controller */
 	uint32_t hs : 1;
+	/** USB SuperSpeed capable controller */
+	uint32_t ss : 1;
 	/** Controller supports USB remote wakeup */
 	uint32_t rwup : 1;
 	/**
@@ -80,12 +82,22 @@ struct udc_ep_caps {
 	uint32_t bulk : 1;
 	/** ISO transfer capable endpoint */
 	uint32_t iso : 1;
-	/** High-Bandwidth (interrupt or iso) capable endpoint */
+	/**
+	 * High-Bandwidth (interrupt or iso) capable endpoint; at SuperSpeed,
+	 * isochronous Mult capable endpoint
+	 */
 	uint32_t high_bandwidth : 1;
 	/** IN transfer capable endpoint */
 	uint32_t in : 1;
 	/** OUT transfer capable endpoint */
 	uint32_t out : 1;
+	/** Largest SuperSpeed burst in packets (1 to 16), 0 if no SuperSpeed */
+	uint32_t ss_max_burst: 5;
+	/**
+	 * Largest SuperSpeed bulk MaxStreams (2^n streams, n up to 15),
+	 * 0 if the endpoint does not support streams
+	 */
+	uint32_t ss_max_streams: 4;
 };
 
 /**
@@ -124,6 +136,12 @@ struct udc_ep_config {
 	uint16_t mps;
 	/** Polling interval */
 	uint8_t interval;
+	/** SuperSpeed burst, packets minus one (companion bMaxBurst) */
+	uint8_t ss_burst;
+	/** SuperSpeed isochronous bursts per interval minus one (Mult) */
+	uint8_t ss_mult;
+	/** SuperSpeed bulk MaxStreams (2^n streams), 0 without streams */
+	uint8_t ss_streams;
 };
 
 
@@ -150,6 +168,37 @@ enum udc_event_type {
 	 * levels or application.
 	 */
 	UDC_EVT_ERROR,
+	/**
+	 * SuperSpeed link power state change, the value is the state the
+	 * link is now in (enum udc_ss_link_state)
+	 */
+	UDC_EVT_SS_LINK_STATE,
+};
+
+/**
+ * @brief SuperSpeed link power states (USB 3.2, 7.2.4.2)
+ *
+ * U3 is suspend; only the host can request it.
+ */
+enum udc_ss_link_state {
+	/** U0, the link is active */
+	UDC_SS_LINK_U0,
+	/** U1 */
+	UDC_SS_LINK_U1,
+	/** U2 */
+	UDC_SS_LINK_U2,
+};
+
+/**
+ * @brief How the controller answers the host's requests to enter U1 or U2
+ */
+enum udc_ss_link_policy {
+	/** The controller decides, for example from pending transfers */
+	UDC_SS_LINK_POLICY_AUTO,
+	/** Always accept */
+	UDC_SS_LINK_POLICY_ACCEPT,
+	/** Always reject, unless the host has sent Force_LinkPM_Accept */
+	UDC_SS_LINK_POLICY_REJECT,
 };
 
 /**
@@ -201,6 +250,13 @@ struct udc_buf_info {
 	void *owner;
 	/** Transfer result, 0 on success, other values on error */
 	int err;
+	/**
+	 * SuperSpeed bulk stream ID (1 to 2^MaxStreams) on an endpoint with
+	 * streams, 0 on other endpoints. Which IDs are active is agreed by the
+	 * class with the host (USB 3.2 4.4.6.4); queue OUT transfers only on
+	 * those, as the controller may start any stream that has one.
+	 */
+	uint16_t stream_id;
 } __packed;
 
 /**
@@ -242,10 +298,14 @@ struct udc_api {
 	int (*ep_disable)(const struct device *dev,
 			  struct udc_ep_config *const cfg);
 	int (*host_wakeup)(const struct device *dev);
+	int (*function_wake)(const struct device *dev, const uint8_t iface);
 	int (*set_address)(const struct device *dev,
 			   const uint8_t addr);
 	int (*test_mode)(const struct device *dev,
 			 const uint8_t mode, const bool dryrun);
+	int (*ss_link_policy)(const struct device *dev, const enum udc_ss_link_policy u1,
+			      const enum udc_ss_link_policy u2);
+	int (*ss_link_request)(const struct device *dev, const enum udc_ss_link_state state);
 	int (*enable)(const struct device *dev);
 	int (*disable)(const struct device *dev);
 	int (*init)(const struct device *dev);
@@ -498,6 +558,81 @@ static inline int udc_test_mode(const struct device *dev,
 }
 
 /**
+ * @brief Set how the controller answers requests to enter U1 and U2.
+ *
+ * The policy applies to the host's requests for U1 and U2 at SuperSpeed
+ * (LGO_U1 and LGO_U2) and is kept across bus resets. It can be set before
+ * the controller is enabled.
+ *
+ * @param[in] dev  Pointer to device struct of the driver instance
+ * @param[in] u1   Policy for U1
+ * @param[in] u2   Policy for U2
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EINVAL invalid policy
+ * @retval -ENOTSUP the controller does not support SuperSpeed link policies
+ */
+static inline int udc_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+				     const enum udc_ss_link_policy u2)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (u1 > UDC_SS_LINK_POLICY_REJECT || u2 > UDC_SS_LINK_POLICY_REJECT) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (api->ss_link_policy != NULL) {
+		ret = api->ss_link_policy(dev, u1, u2);
+	} else {
+		ret = -ENOTSUP;
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
+ * @brief Request a SuperSpeed link power state.
+ *
+ * Asks the link to enter U1 or U2 (from U0), or to go back to U0 (from U1
+ * or U2). The caller must make sure the host has allowed the device to
+ * initiate U1 or U2 entry (USB 3.2, 9.4.9). The host may refuse U1 or U2;
+ * changes of the link state are reported with UDC_EVT_SS_LINK_STATE.
+ *
+ * @param[in] dev    Pointer to device struct of the driver instance
+ * @param[in] state  Requested state
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EPERM controller is not enabled or not connected at SuperSpeed
+ * @retval -EBUSY the link is not in a state the request can start from
+ * @retval -EINVAL invalid state
+ * @retval -ENOTSUP the controller does not support the request
+ */
+static inline int udc_ss_link_request(const struct device *dev, const enum udc_ss_link_state state)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (state > UDC_SS_LINK_U2) {
+		return -EINVAL;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else if (api->ss_link_request != NULL) {
+		ret = api->ss_link_request(dev, state);
+	} else {
+		ret = -ENOTSUP;
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
  * @brief Initiate host wakeup procedure.
  *
  * Initiate host wakeup. Only possible when the bus is suspended.
@@ -517,6 +652,41 @@ static inline int udc_host_wakeup(const struct device *dev)
 		ret = -EPERM;
 	} else {
 		ret = api->host_wakeup(dev);
+	}
+	api->unlock(dev);
+
+	return ret;
+}
+
+/**
+ * @brief Send a Function Wake device notification.
+ *
+ * At SuperSpeed, tell the host that the function with first interface
+ * @p iface asks for remote wakeup (a Device Notification TP of type
+ * Function Wake). The link must be in U0, so if the bus was suspended
+ * call udc_host_wakeup() first.
+ *
+ * @param[in] dev    Pointer to device struct of the driver instance
+ * @param[in] iface  First interface of the function
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EPERM controller is not enabled (or not initialized)
+ * @retval -ENOTSUP not supported by the controller or at this speed
+ */
+static inline int udc_function_wake(const struct device *dev, const uint8_t iface)
+{
+	const struct udc_api *api = (const struct udc_api *)dev->api;
+	int ret;
+
+	if (api->function_wake == NULL) {
+		return -ENOTSUP;
+	}
+
+	api->lock(dev);
+	if (!udc_is_enabled(dev)) {
+		ret = -EPERM;
+	} else {
+		ret = api->function_wake(dev, iface);
 	}
 	api->unlock(dev);
 
@@ -551,6 +721,30 @@ int udc_ep_try_config(const struct device *dev,
 		      const uint8_t interval);
 
 /**
+ * @brief Try an endpoint configuration at SuperSpeed.
+ *
+ * Like udc_ep_try_config(), with the burst and isochronous Mult of the
+ * endpoint's SuperSpeed companion descriptor.
+ *
+ * @param[in] dev        Pointer to device struct of the driver instance
+ * @param[in] ep         Endpoint address (same as bEndpointAddress)
+ * @param[in] attributes Endpoint attributes (same as bmAttributes)
+ * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
+ * @param[in] interval   Polling interval (same as bInterval)
+ * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
+ * @param[in] ss_attributes Companion attributes (same as the companion's
+ *                       bmAttributes): Mult of an isochronous endpoint,
+ *                       MaxStreams of a bulk endpoint, otherwise 0
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -ENOTSUP endpoint configuration not supported
+ * @retval -ENODEV no endpoints available
+ */
+int udc_ep_try_config_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+			 uint16_t *const mps, const uint8_t interval, const uint8_t burst,
+			 const uint8_t ss_attributes);
+
+/**
  * @brief Configure and enable endpoint.
  *
  * Configure and make an endpoint ready for use.
@@ -573,6 +767,33 @@ int udc_ep_enable(const struct device *dev,
 		  const uint8_t attributes,
 		  const uint16_t mps,
 		  const uint8_t interval);
+
+/**
+ * @brief Configure and enable endpoint at SuperSpeed.
+ *
+ * Like udc_ep_enable(), with the burst and isochronous Mult of the
+ * endpoint's SuperSpeed companion descriptor. At SuperSpeed, bits 12:11
+ * of @p mps must be zero.
+ *
+ * @param[in] dev        Pointer to device struct of the driver instance
+ * @param[in] ep         Endpoint address (same as bEndpointAddress)
+ * @param[in] attributes Endpoint attributes (same as bmAttributes)
+ * @param[in] mps        Maximum packet size (same as wMaxPacketSize)
+ * @param[in] interval   Polling interval (same as bInterval)
+ * @param[in] burst      Burst, packets minus one (same as bMaxBurst)
+ * @param[in] ss_attributes Companion attributes (same as the companion's
+ *                       bmAttributes): Mult of an isochronous endpoint,
+ *                       MaxStreams of a bulk endpoint, otherwise 0
+ *
+ * @return 0 on success, all other values should be treated as error.
+ * @retval -EINVAL on wrong parameter (control IN/OUT endpoint)
+ * @retval -ENODEV endpoint configuration not found or not supported
+ * @retval -EPERM controller is not enabled
+ * @retval -EALREADY endpoint is already enabled
+ */
+int udc_ep_enable_ss(const struct device *dev, const uint8_t ep, const uint8_t attributes,
+		     const uint16_t mps, const uint8_t interval, const uint8_t burst,
+		     const uint8_t ss_attributes);
 
 /**
  * @brief Disable endpoint.

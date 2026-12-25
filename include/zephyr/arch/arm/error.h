@@ -66,6 +66,23 @@ do { \
 		: "r" (r0), [id] "i" (_SVC_CALL_RUNTIME_EXCEPT) \
 		: "memory"); \
 } while (false)
+#elif defined(CONFIG_CPU_ARM9)
+/* clang-format off */
+#define ARCH_EXCEPT(reason_p) \
+do { \
+	register uint32_t r0 __asm__("r0") = reason_p; \
+	__asm__ volatile ( \
+		"push {lr}\n\t" \
+		"mrs lr, cpsr\n\t" \
+		"bic lr, lr, #" STRINGIFY(I_BIT) "\n\t" \
+		"msr cpsr_c, lr\n\t" \
+		"svc %[id]\n\t" \
+		"pop {lr}\n\t" \
+		: \
+		: "r"(r0), [id] "i"(_SVC_CALL_RUNTIME_EXCEPT) \
+		: "memory"); \
+} while (false)
+/* clang-format on */
 #else
 #error Unknown ARM architecture
 #endif /* CONFIG_ARMV6_M_ARMV8_M_BASELINE */
