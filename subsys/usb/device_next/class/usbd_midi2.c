@@ -20,8 +20,11 @@ LOG_MODULE_REGISTER(usbd_midi2, CONFIG_USBD_MIDI2_LOG_LEVEL);
 #define MIDI1_ALTERNATE 0x00
 #define MIDI2_ALTERNATE 0x01
 
-UDC_BUF_POOL_DEFINE(usbd_midi_buf_pool, DT_NUM_INST_STATUS_OKAY(DT_DRV_COMPAT) * 2, 512U,
-		    sizeof(struct udc_buf_info), NULL);
+/* A buffer must hold at least one bulk packet, 1024 bytes at SuperSpeed */
+#define MIDI_BUF_SIZE MAX(512U, USBD_MAX_BULK_MPS)
+
+UDC_BUF_POOL_DEFINE(usbd_midi_buf_pool, DT_NUM_INST_STATUS_OKAY(DT_DRV_COMPAT) * 2,
+		    MIDI_BUF_SIZE, sizeof(struct udc_buf_info), NULL);
 
 #define MIDI_QUEUE_SIZE 64
 
@@ -116,9 +119,19 @@ struct usbd_midi_descriptors {
 	struct usb_midi_header_descriptor if1_0_ms_header;
 	struct usb_ep_descriptor if1_0_out_ep_fs;
 	struct usb_ep_descriptor if1_0_out_ep_hs;
+#if USBD_SUPPORTS_SUPER_SPEED
+	/* The companion comes right after its endpoint (USB 3.2, 9.6.7) */
+	struct usb_ep_descriptor if1_0_out_ep_ss;
+	struct usb_ss_ep_companion_descriptor if1_0_out_ep_ss_comp;
+#endif
 	struct usb_midi_cs_endpoint_descriptor if1_0_cs_out_ep;
 	struct usb_ep_descriptor if1_0_in_ep_fs;
 	struct usb_ep_descriptor if1_0_in_ep_hs;
+#if USBD_SUPPORTS_SUPER_SPEED
+	/* The companion comes right after its endpoint (USB 3.2, 9.6.7) */
+	struct usb_ep_descriptor if1_0_in_ep_ss;
+	struct usb_ss_ep_companion_descriptor if1_0_in_ep_ss_comp;
+#endif
 	struct usb_midi_cs_endpoint_descriptor if1_0_cs_in_ep;
 
 	/* MidiStreaming 2.0 on altsetting 1 */
@@ -126,9 +139,19 @@ struct usbd_midi_descriptors {
 	struct usb_midi_header_descriptor if1_1_ms_header;
 	struct usb_ep_descriptor if1_1_out_ep_fs;
 	struct usb_ep_descriptor if1_1_out_ep_hs;
+#if USBD_SUPPORTS_SUPER_SPEED
+	/* The companion comes right after its endpoint (USB 3.2, 9.6.7) */
+	struct usb_ep_descriptor if1_1_out_ep_ss;
+	struct usb_ss_ep_companion_descriptor if1_1_out_ep_ss_comp;
+#endif
 	struct usb_midi_cs_endpoint_descriptor if1_1_cs_out_ep;
 	struct usb_ep_descriptor if1_1_in_ep_fs;
 	struct usb_ep_descriptor if1_1_in_ep_hs;
+#if USBD_SUPPORTS_SUPER_SPEED
+	/* The companion comes right after its endpoint (USB 3.2, 9.6.7) */
+	struct usb_ep_descriptor if1_1_in_ep_ss;
+	struct usb_ss_ep_companion_descriptor if1_1_in_ep_ss_comp;
+#endif
 	struct usb_midi_cs_endpoint_descriptor if1_1_cs_in_ep;
 
 	/* MidiStreaming 2.0 Class-Specific Group Terminal Block Descriptors
@@ -143,6 +166,7 @@ struct usbd_midi_config {
 	struct usbd_midi_descriptors *desc;
 	struct usb_desc_header const *const *fs_descs;
 	struct usb_desc_header const *const *hs_descs;
+	struct usb_desc_header const *const *ss_descs;
 	/* Group Terminal Block names, NULL for a block without a label */
 	struct usbd_desc_node *const *grptrm_names;
 };
@@ -368,6 +392,12 @@ static const void *usbd_midi_class_get_desc(struct usbd_class_data *const class_
 
 	LOG_DBG("Get descriptors for %s", dev->name);
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (speed == USBD_SPEED_SS) {
+		return config->ss_descs;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED && speed == USBD_SPEED_HS) {
 		return config->hs_descs;
 	}
@@ -388,14 +418,22 @@ static const struct usbd_class_api usbd_midi_class_api = {
 	.get_desc = usbd_midi_class_get_desc,
 };
 
-static struct net_buf *usbd_midi_buf_alloc(uint8_t ep)
+static struct net_buf *usbd_midi_buf_alloc(struct usbd_class_data *const class_data,
+					   uint8_t ep)
 {
+	struct usbd_context *uds_ctx = usbd_class_get_ctx(class_data);
 	struct udc_buf_info *info;
 	struct net_buf *buf;
 
 	buf = net_buf_alloc(&usbd_midi_buf_pool, K_NO_WAIT);
 	if (!buf) {
 		return NULL;
+	}
+
+	/* A transfer ends when the buffer is full: keep 512 below SuperSpeed */
+	if (USBD_SUPPORTS_SUPER_SPEED &&
+	    usbd_bus_speed(uds_ctx) != USBD_SPEED_SS) {
+		buf->size = MIN(buf->size, 512U);
 	}
 
 	info = udc_get_buf_info(buf);
@@ -409,6 +447,12 @@ static uint8_t usbd_midi_get_bulk_in(struct usbd_class_data *const class_data)
 	struct usbd_context *uds_ctx = usbd_class_get_ctx(class_data);
 	const struct device *dev = usbd_class_get_private(class_data);
 	const struct usbd_midi_config *cfg = dev->config;
+
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return cfg->desc->if1_1_in_ep_ss.bEndpointAddress;
+	}
+#endif
 
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
@@ -424,6 +468,12 @@ static uint8_t usbd_midi_get_bulk_out(struct usbd_class_data *const class_data)
 	const struct device *dev = usbd_class_get_private(class_data);
 	const struct usbd_midi_config *cfg = dev->config;
 
+#if USBD_SUPPORTS_SUPER_SPEED
+	if (usbd_bus_speed(uds_ctx) == USBD_SPEED_SS) {
+		return cfg->desc->if1_1_out_ep_ss.bEndpointAddress;
+	}
+#endif
+
 	if (USBD_SUPPORTS_HIGH_SPEED &&
 	    usbd_bus_speed(uds_ctx) == USBD_SPEED_HS) {
 		return cfg->desc->if1_1_out_ep_hs.bEndpointAddress;
@@ -438,7 +488,8 @@ static void usbd_midi_rx_work(struct k_work *work)
 	struct net_buf *buf;
 	int ret;
 
-	buf = usbd_midi_buf_alloc(usbd_midi_get_bulk_out(data->class_data));
+	buf = usbd_midi_buf_alloc(data->class_data,
+				  usbd_midi_get_bulk_out(data->class_data));
 	if (buf == NULL) {
 		LOG_WRN("Unable to allocate Rx net_buf");
 		return;
@@ -458,7 +509,8 @@ static void usbd_midi_tx_work(struct k_work *work)
 	struct net_buf *buf;
 	int ret;
 
-	buf = usbd_midi_buf_alloc(usbd_midi_get_bulk_in(data->class_data));
+	buf = usbd_midi_buf_alloc(data->class_data,
+				  usbd_midi_get_bulk_in(data->class_data));
 	if (buf == NULL) {
 		LOG_ERR("Unable to allocate Tx net_buf");
 		return;
@@ -680,6 +732,19 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 			.bmAttributes = USB_EP_TYPE_BULK,                                \
 			.wMaxPacketSize = sys_cpu_to_le16(512U),                         \
 		},                                                                       \
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (                                  \
+			.if1_0_out_ep_ss = {                                             \
+				.bLength = sizeof(struct usb_ep_descriptor),             \
+				.bDescriptorType = USB_DESC_ENDPOINT,                    \
+				.bEndpointAddress = n + FIRST_OUT_EP_ADDR,               \
+				.bmAttributes = USB_EP_TYPE_BULK,                        \
+				.wMaxPacketSize = sys_cpu_to_le16(1024U),                \
+			},                                                               \
+			.if1_0_out_ep_ss_comp = {                                        \
+				.bLength = sizeof(struct usb_ss_ep_companion_descriptor), \
+				.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,       \
+			},                                                               \
+		))                                                                       \
 		.if1_0_cs_out_ep = {                                                     \
 			.bLength = 4,                                                    \
 			.bDescriptorType = USB_DESC_CS_ENDPOINT,                         \
@@ -700,6 +765,19 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 			.bmAttributes = USB_EP_TYPE_BULK,                                \
 			.wMaxPacketSize = sys_cpu_to_le16(512U),                         \
 		},                                                                       \
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (                                  \
+			.if1_0_in_ep_ss = {                                              \
+				.bLength = sizeof(struct usb_ep_descriptor),             \
+				.bDescriptorType = USB_DESC_ENDPOINT,                    \
+				.bEndpointAddress = n + FIRST_IN_EP_ADDR,                \
+				.bmAttributes = USB_EP_TYPE_BULK,                        \
+				.wMaxPacketSize = sys_cpu_to_le16(1024U),                \
+			},                                                               \
+			.if1_0_in_ep_ss_comp = {                                         \
+				.bLength = sizeof(struct usb_ss_ep_companion_descriptor), \
+				.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,       \
+			},                                                               \
+		))                                                                       \
 		.if1_0_cs_in_ep = {                                                      \
 			.bLength = 4,                                                    \
 			.bDescriptorType = USB_DESC_CS_ENDPOINT,                         \
@@ -737,6 +815,19 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 			.bmAttributes = USB_EP_TYPE_BULK,                                \
 			.wMaxPacketSize = sys_cpu_to_le16(512U),                         \
 		},                                                                       \
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (                                  \
+			.if1_1_out_ep_ss = {                                             \
+				.bLength = sizeof(struct usb_ep_descriptor),             \
+				.bDescriptorType = USB_DESC_ENDPOINT,                    \
+				.bEndpointAddress = n + FIRST_OUT_EP_ADDR,               \
+				.bmAttributes = USB_EP_TYPE_BULK,                        \
+				.wMaxPacketSize = sys_cpu_to_le16(1024U),                \
+			},                                                               \
+			.if1_1_out_ep_ss_comp = {                                        \
+				.bLength = sizeof(struct usb_ss_ep_companion_descriptor), \
+				.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,       \
+			},                                                               \
+		))                                                                       \
 		.if1_1_cs_out_ep = {                                                     \
 			.bLength = 4 + N_OUTPUTS(n),                                     \
 			.bDescriptorType = USB_DESC_CS_ENDPOINT,                         \
@@ -758,6 +849,19 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 			.bmAttributes = USB_EP_TYPE_BULK,                                \
 			.wMaxPacketSize = sys_cpu_to_le16(512U),                         \
 		},                                                                       \
+		IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (                                  \
+			.if1_1_in_ep_ss = {                                              \
+				.bLength = sizeof(struct usb_ep_descriptor),             \
+				.bDescriptorType = USB_DESC_ENDPOINT,                    \
+				.bEndpointAddress = n + FIRST_IN_EP_ADDR,                \
+				.bmAttributes = USB_EP_TYPE_BULK,                        \
+				.wMaxPacketSize = sys_cpu_to_le16(1024U),                \
+			},                                                               \
+			.if1_1_in_ep_ss_comp = {                                         \
+				.bLength = sizeof(struct usb_ss_ep_companion_descriptor), \
+				.bDescriptorType = USB_DESC_SS_ENDPOINT_COMPANION,       \
+			},                                                               \
+		))                                                                       \
 		.if1_1_cs_in_ep = {                                                      \
 			.bLength = 4 + N_INPUTS(n),                                      \
 			.bDescriptorType = USB_DESC_CS_ENDPOINT,                         \
@@ -816,9 +920,34 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 		NULL,                                                                    \
 	};
 
+#define USBD_MIDI_DEFINE_SS_DESC_ARRAY(n)                                                \
+	static const struct usb_desc_header *const usbd_midi_desc_array_ss_##n[] = {     \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.iad,                       \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if0_std,                   \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if0_cs,                    \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_std,                 \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_ms_header,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_out_ep_ss,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_out_ep_ss_comp,      \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_cs_out_ep,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_in_ep_ss,            \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_in_ep_ss_comp,       \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_0_cs_in_ep,            \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_std,                 \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_ms_header,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_out_ep_ss,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_out_ep_ss_comp,      \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_cs_out_ep,           \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_in_ep_ss,            \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_in_ep_ss_comp,       \
+		(struct usb_desc_header *)&usbd_midi_desc_##n.if1_1_cs_in_ep,            \
+		NULL,                                                                    \
+	};
+
 #define USBD_MIDI_DEFINE_DEVICE(n)                                           \
 	USBD_MIDI_VALIDATE_INSTANCE(n)                                       \
 	USBD_MIDI_DEFINE_DESCRIPTORS(n);                                     \
+	IF_ENABLED(USBD_SUPPORTS_SUPER_SPEED, (USBD_MIDI_DEFINE_SS_DESC_ARRAY(n))) \
 	USBD_MIDI_DEFINE_GRPTRM_NAMES(n);                                    \
 	USBD_DEFINE_CLASS(midi_##n, &usbd_midi_class_api,                    \
 			  (void *)DEVICE_DT_GET(DT_DRV_INST(n)), NULL);      \
@@ -826,6 +955,8 @@ void usbd_midi_set_ops(const struct device *dev, const struct usbd_midi_ops *ops
 		.desc = &usbd_midi_desc_##n,                                 \
 		.fs_descs = usbd_midi_desc_array_fs_##n,                     \
 		.hs_descs = usbd_midi_desc_array_hs_##n,                     \
+		.ss_descs = COND_CODE_1(USBD_SUPPORTS_SUPER_SPEED,           \
+					(usbd_midi_desc_array_ss_##n), (NULL)), \
 		.grptrm_names = usbd_midi_grptrm_names_##n,                  \
 	};                                                                   \
 	static struct usbd_midi_data usbd_midi_data_##n = {                  \
