@@ -396,6 +396,8 @@ struct udc_fx3_ring {
 	uint8_t head;  /* next slot to fill */
 	uint8_t tail;  /* oldest slot in the hardware */
 	uint8_t count; /* slots in the hardware */
+	/* Bytes in slots of an IN request that is still in the queue */
+	size_t sent;
 	/* Endpoint the socket serves, and its stream (0 without streams) */
 	uint8_t owner;
 	uint16_t stream;
@@ -687,6 +689,7 @@ static void udc_fx3_ring_start(const struct device *dev, uint8_t ep)
 	r->head = 0U;
 	r->tail = 0U;
 	r->count = 0U;
+	r->sent = 0U;
 	fx3_dma_sync_for_device();
 
 	sys_write32(r->dscr[0], sck + FX3_SCK_DSCR);
@@ -718,6 +721,7 @@ static void udc_fx3_ring_cancel(const struct device *dev, uint8_t ep, int err)
 			udc_submit_ep_event(dev, buf, err);
 		}
 	}
+	r->sent = 0U;
 	while ((node = sys_slist_get(&r->pending)) != NULL) {
 		udc_submit_ep_event(dev, CONTAINER_OF(node, struct net_buf, node), err);
 	}
@@ -763,6 +767,49 @@ static struct net_buf *udc_fx3_ring_next(struct udc_ep_config *cfg, struct udc_f
 	return (node != NULL) ? CONTAINER_OF(node, struct net_buf, node) : NULL;
 }
 
+/*
+ * The most one slot of an IN endpoint may hold, 0 for no limit. A SuperSpeed
+ * interrupt endpoint sends one burst in a service interval, and of a buffer
+ * holding more the host gets nothing: it asks for the first packet again
+ * (seen on the kit).
+ */
+static size_t udc_fx3_in_limit(const struct device *dev, const struct udc_ep_config *cfg)
+{
+	struct udc_fx3_data *priv = udc_get_private(dev);
+
+	if (!priv->speed_ss ||
+	    ((cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) != USB_EP_TYPE_INTERRUPT)) {
+		return 0U;
+	}
+
+	return udc_mps_ep_size(cfg) * (cfg->ss_burst + 1U);
+}
+
+/*
+ * One more slot of an IN request that is too long for a single one. The
+ * request stays at the head of the queue until its last slot is filled.
+ */
+static void udc_fx3_ring_put_part(const struct device *dev, uint8_t ep, struct udc_ep_config *cfg,
+				  struct net_buf *buf, size_t limit)
+{
+	struct udc_fx3_ring *r = ep_ring(dev, ep);
+	size_t len = MIN(buf->len - r->sent, limit);
+	/* Data after this slot, or a ZLP */
+	bool more = ((r->sent + len) < buf->len) || ((len != 0U) && udc_ep_buf_has_zlp(buf));
+	uint8_t *data = (len != 0U) ? buf->data + r->sent : buf->data;
+
+	(void)sys_cache_data_flush_range(data, len);
+	if (more) {
+		udc_fx3_ring_put(dev, ep, NULL, data, len);
+		r->sent += len;
+	} else {
+		udc_ep_buf_clear_zlp(buf);
+		(void)udc_buf_get(cfg);
+		udc_fx3_ring_put(dev, ep, buf, data, len);
+		r->sent = 0U;
+	}
+}
+
 /* Hand queued requests to a data socket's ring while there is room. */
 static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 {
@@ -779,12 +826,20 @@ static void udc_fx3_ring_fill(const struct device *dev, uint8_t ep)
 		/* An IN request ending in a ZLP takes a second slot for it. */
 		bool zlp = in && udc_ep_buf_has_zlp(buf) && (buf->len != 0U);
 		size_t size = in ? buf->len : ROUND_UP(MAX(buf->size, 1U), 16U);
+		size_t limit = in ? udc_fx3_in_limit(dev, cfg) : 0U;
 
+		/* Each slot's data has to start 16-byte aligned. */
+		if ((limit != 0U) && (size > limit) && ((limit % 16U) == 0U) &&
+		    ((uintptr_t)buf->data % 16U == 0U)) {
+			udc_fx3_ring_put_part(dev, ep, cfg, buf, limit);
+			continue;
+		}
 		if (zlp && ((r->count + 2U) > RING)) {
 			break;
 		}
 		buf = udc_fx3_ring_next(cfg, r, true);
-		if ((size > FX3_DMA_BUFFER_MAX) || ((uintptr_t)buf->data % 16U != 0U)) {
+		if ((size > FX3_DMA_BUFFER_MAX) || ((uintptr_t)buf->data % 16U != 0U) ||
+		    ((limit != 0U) && (size > limit))) {
 			udc_submit_ep_event(dev, buf, -EINVAL);
 			continue;
 		}
