@@ -192,6 +192,12 @@ manifest:
       path: modules/hal/infineon
       groups:
         - hal
+    - name: usbfxstack
+      url: https://github.com/Infineon/usbfxstack
+      revision: 0dc41577ad91772d43962fa1746c3de64f4bad2e # release-v1.3.4
+      path: modules/hal/usbfxstack
+      groups:
+        - hal
     - name: hal_intel
       revision: 884c7a79a48efef50bc0d12c86f5d0951748f24d
       path: modules/hal/intel

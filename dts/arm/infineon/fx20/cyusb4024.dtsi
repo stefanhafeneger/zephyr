@@ -32,6 +32,19 @@
 			erase-block-size = <512>;
 		};
 
+		/* The SuperSpeed USB port; only USB 2.0 has a driver so far */
+		usbhs: usb@40430000 {
+			compatible = "infineon,fx20-udc";
+			reg = <0x40430000 0x10000>;
+			/* The controller, DW0 channels 0-7 (OUT), DW1 channels 0-7 (IN) */
+			interrupts = <129 4>,
+				     <58 3>, <59 3>, <60 3>, <61 3>, <62 3>, <63 3>, <64 3>, <65 3>,
+				     <82 3>, <83 3>, <84 3>, <85 3>, <86 3>, <87 3>, <88 3>, <89 3>;
+			num-bidir-endpoints = <8>;
+			maximum-speed = "high-speed";
+			status = "disabled";
+		};
+
 		/* The full-speed USB port, separate from the SuperSpeed one */
 		usbfs: usb@40420000 {
 			compatible = "infineon,usbfs";

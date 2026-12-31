@@ -4,8 +4,8 @@
  */
 
 /*
- * Zephyr's ready-made serial port uses the controller labelled zephyr_udc0.
- * That label belongs to the SuperSpeed port once it has a driver.
+ * Zephyr's ready-made serial port uses the controller labelled zephyr_udc0,
+ * which the board otherwise gives to the SuperSpeed port J2.
  */
 zephyr_udc0: &usbfs {
 	status = "okay";

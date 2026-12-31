@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config UDC_INFINEON_FX20
+	bool "Infineon EZ-USB FX20 device controller driver"
+	default y
+	depends on DT_HAS_INFINEON_FX20_UDC_ENABLED
+	select USE_INFINEON_DMA
+	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+	help
+	  Driver for the SuperSpeed port of the EZ-USB FX20, at Hi-Speed and
+	  full speed. It needs Infineon's USBFXStack.
+
+if UDC_INFINEON_FX20
+
+config UDC_INFINEON_FX20_STACK_SIZE
+	int "Driver thread stack size"
+	default 2048
+
+config UDC_INFINEON_FX20_THREAD_PRIORITY
+	int "Driver thread priority (cooperative)"
+	default 8
+
+endif # UDC_INFINEON_FX20

@@ -102,9 +102,7 @@ endif()
 
 zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_DMA ${pdl_drv_dir}/source/cy_dma.c)
 if(CONFIG_USE_INFINEON_USBFS)
-  # The driver also refers to the DMA functions of its DMA modes
   zephyr_library_sources(
-    ${pdl_drv_dir}/source/cy_dma.c
     ${pdl_drv_dir}/source/cy_usbfs_dev_drv.c
     ${pdl_drv_dir}/source/cy_usbfs_dev_drv_io.c
     ${pdl_drv_dir}/source/cy_usbfs_dev_drv_io_dma.c

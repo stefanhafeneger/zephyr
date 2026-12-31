@@ -3,5 +3,6 @@ description: Console on the full-speed USB port (J3) of the KIT_FX20_FMC_001.
 boards:
   kit_fx20_fmc_001/cyusb4024:
     append:
+      DTS_EXTRA_CPPFLAGS: -DKIT_FX20_J3_CONSOLE
       EXTRA_CONF_FILE: kit-fx20-j3-console.conf
       EXTRA_DTC_OVERLAY_FILE: kit-fx20-j3-console.overlay

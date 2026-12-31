@@ -16,3 +16,14 @@
 		zephyr,flash = &flash0;
 	};
 };
+
+/*
+ * The SuperSpeed port J2 is the board's USB port. The snippet that puts the
+ * console on J3 takes the label over, as Zephyr's ready-made serial port is
+ * tied to it.
+ */
+#ifndef KIT_FX20_J3_CONSOLE
+zephyr_udc0: &usbhs {
+	status = "okay";
+};
+#endif

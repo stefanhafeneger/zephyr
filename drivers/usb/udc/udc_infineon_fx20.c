@@ -1,0 +1,1027 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Infineon EZ-USB FX20 USB device controller, Hi-Speed and full speed.
+ *
+ * The registers are handled by Infineon's USBFXStack: its USBHS controller
+ * abstraction layer (cy_usbhs_cal_drv) reports bus events as messages, and
+ * its DataWire wrapper (cy_usbhs_dw_wrapper) moves data between SRAM and the
+ * controller's endpoint memory. The order of the steps around them follows
+ * USBFXStack's own device stack (cy_usb_usbd), which is not used here.
+ *
+ * Endpoint n OUT uses channel n of DW0, endpoint n IN channel n of DW1, and
+ * endpoint 0 goes the same way. A DMA interrupt ends a transfer; a short or
+ * zero length OUT packet is reported by the controller, and ends it early.
+ * An OUT endpoint is set to NAK when a transfer ends, though a packet may get
+ * in before that: see ep_out_pending().
+ *
+ * The controller does SET_ADDRESS itself and reports it afterwards: the stack
+ * is then given an equivalent request, whose status stage it completes.
+ */
+
+#define DT_DRV_COMPAT infineon_fx20_udc
+
+#include "udc_common.h"
+
+#include <zephyr/drivers/usb/udc.h>
+#include <zephyr/irq.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/util.h>
+
+#include <cy_dma.h>
+#include <cy_trigmux.h>
+
+/* USBFXStack's headers rely on this order */
+#include <cy_usb_common.h>
+#include <cy_usbhs_cal_drv.h>
+#include <cy_usbhs_dw_wrapper.h>
+
+LOG_MODULE_REGISTER(udc_infineon_fx20, CONFIG_UDC_DRIVER_LOG_LEVEL);
+
+/* The DataWire copies whole words */
+BUILD_ASSERT(UDC_BUF_ALIGN >= 4);
+
+#define NUM_EPS       DT_INST_PROP(0, num_bidir_endpoints)
+#define EP0_MPS       64U
+#define EPX_MPS       512U
+#define MAX_PACKETS   256U  /* per transfer, the DataWire's Y loop */
+#define MAX_XFER      0x10000U
+#define ADDR_TIMEOUT  K_MSEC(100)
+#define DMA_SETTLE_US 20U   /* the DataWire copies a packet in a few */
+
+enum {
+	DIR_OUT,
+	DIR_IN,
+};
+
+/* A message type of our own, after those of the controller layer */
+#define MSG_DMA 0x1000U
+
+struct fx20_msg {
+	uint32_t type;
+	uint32_t data[2];
+};
+
+struct fx20_ep {
+	cy_stc_app_endp_dma_set_t dma;
+	uint32_t len;          /* bytes of the running transfer */
+	bool short_packet;     /* the DMA running now takes a short packet */
+	bool pending;          /* a short or zero length OUT packet waits for a transfer */
+	uint16_t pending_size;
+	uint8_t seq;           /* counts aborts, to drop late DMA interrupts */
+};
+
+struct udc_fx20_config {
+	MXS40USBHSDEV_Type *base;
+	struct udc_ep_config *ep_in;
+	struct udc_ep_config *ep_out;
+	void (*irq_config)(void);
+	k_thread_stack_t *stack;
+	size_t stack_size;
+};
+
+struct udc_fx20_data {
+	cy_stc_usb_cal_ctxt_t cal;
+	struct fx20_ep ep[2][NUM_EPS];
+	struct k_thread thread;
+	struct k_msgq msgq;
+	char __aligned(4) msgq_buf[32 * sizeof(struct fx20_msg)];
+	struct k_sem addr_sem;
+	uint16_t ctrl_len;      /* wLength of the current SETUP */
+	bool speed_hs;
+	bool reset_pending;     /* bus reset not yet told to the stack */
+	bool addr_pending;      /* status stage of SET_ADDRESS not yet seen */
+};
+
+/* The controller layer logs its progress through this */
+void Cy_USBD_AddEvtToLog(cy_stc_usb_usbd_ctxt_t *pUsbdCtxt, uint32_t evtId)
+{
+	ARG_UNUSED(pUsbdCtxt);
+	ARG_UNUSED(evtId);
+}
+
+static void post_msg(struct udc_fx20_data *data, const struct fx20_msg *msg)
+{
+	if (k_msgq_put(&data->msgq, msg, K_NO_WAIT) != 0) {
+		LOG_ERR("Event queue full");
+	}
+}
+
+/* Called by the controller layer from its interrupt handler */
+static bool udc_fx20_cal_msg(void *ctx, void *arg)
+{
+	const struct device *dev = ctx;
+	const cy_stc_usb_cal_msg_t *cal_msg = arg;
+	const struct fx20_msg msg = {
+		.type = cal_msg->type,
+		.data = {cal_msg->data[0], cal_msg->data[1]},
+	};
+
+	post_msg(udc_get_private(dev), &msg);
+
+	return false;
+}
+
+static void udc_fx20_usb_isr(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	(void)Cy_USBHS_Cal_IntrHandler(&data->cal);
+}
+
+/* Interrupt n is DW0 channel n, interrupt NUM_EPS + n is DW1 channel n */
+static void udc_fx20_dma_isr(const void *arg)
+{
+	const struct device *dev = DEVICE_DT_INST_GET(0);
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int n = POINTER_TO_UINT(arg);
+	const unsigned int dir = n < NUM_EPS ? DIR_OUT : DIR_IN;
+	const unsigned int idx = n % NUM_EPS;
+	DW_Type *dw = dir == DIR_OUT ? (DW_Type *)DW0_BASE : (DW_Type *)DW1_BASE;
+	const struct fx20_msg msg = {
+		.type = MSG_DMA,
+		.data = {n, data->ep[dir][idx].seq | (Cy_DMA_Channel_GetStatus(dw, idx) << 8)},
+	};
+
+	Cy_DMA_Channel_ClearInterrupt(dw, idx);
+	post_msg(data, &msg);
+}
+
+static struct fx20_ep *ep_state(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	return &data->ep[USB_EP_DIR_IS_IN(addr) ? DIR_IN : DIR_OUT][USB_EP_GET_IDX(addr)];
+}
+
+static cy_en_usb_endp_dir_t cal_dir(const uint8_t addr)
+{
+	return USB_EP_DIR_IS_IN(addr) ? CY_USB_ENDP_DIR_IN : CY_USB_ENDP_DIR_OUT;
+}
+
+/* Stop the DMA of an endpoint and forget what it was doing */
+static void ep_stop(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct fx20_ep *ep = ep_state(dev, addr);
+	const unsigned int idx = USB_EP_GET_IDX(addr);
+	unsigned int key;
+
+	if (!ep->dma.valid) {
+		return;
+	}
+
+	key = irq_lock();
+	Cy_USBHS_App_ResetEpDma(&ep->dma);
+	Cy_USBHS_App_ClearDmaInterrupt(&ep->dma);
+	ep->seq++;
+	ep->short_packet = false;
+	irq_unlock(key);
+
+	if (USB_EP_DIR_IS_IN(addr)) {
+		(void)Cy_USBHS_Cal_FlushEndp(&data->cal, idx, CY_USB_ENDP_DIR_IN);
+	} else if (idx != 0U) {
+		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
+	}
+}
+
+static void ep_dma_setup(const struct device *dev, const uint8_t addr, const uint16_t mps)
+{
+	const unsigned int idx = USB_EP_GET_IDX(addr);
+	DW_Type *dw = USB_EP_DIR_IS_IN(addr) ? (DW_Type *)DW1_BASE : (DW_Type *)DW0_BASE;
+
+	(void)Cy_USBHS_App_EnableEpDmaSet(&ep_state(dev, addr)->dma, dw, idx, idx, cal_dir(addr),
+					  mps);
+}
+
+/* Take the queued transfer off the endpoint and report it */
+static void ep_complete(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct net_buf *buf = udc_buf_get(cfg);
+
+	udc_ep_set_busy(cfg, false);
+	if (buf != NULL) {
+		udc_submit_ep_event(dev, buf, 0);
+	}
+}
+
+/* Endpoint 0 */
+
+static void ep0_in_start(const struct device *dev, struct net_buf *const buf)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct fx20_ep *ep = ep_state(dev, USB_CONTROL_EP_IN);
+
+	ep->len = MIN(buf->len, MAX_PACKETS * EP0_MPS);
+	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN), true);
+	if (ep->len == 0U) {
+		(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, 0U);
+	} else if (!Cy_USBHS_App_QueueWrite(&ep->dma, buf->data, ep->len)) {
+		LOG_ERR("Failed to queue ep0 IN");
+	}
+}
+
+static void ep0_out_start(const struct device *dev, struct net_buf *const buf)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct fx20_ep *ep = ep_state(dev, USB_CONTROL_EP_OUT);
+
+	ep->len = MIN(net_buf_tailroom(buf), data->ctrl_len);
+	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT), true);
+	(void)Cy_USBHS_Cal_UpdateXferCount(&data->cal, 0U, CY_USB_ENDP_DIR_OUT, ep->len);
+	if (!Cy_USBHS_App_QueueRead(&ep->dma, net_buf_tail(buf), ep->len)) {
+		LOG_ERR("Failed to queue ep0 OUT");
+	}
+}
+
+static void ep0_done(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
+	struct fx20_ep *ep = ep_state(dev, addr);
+	struct net_buf *buf = udc_buf_peek(cfg);
+
+	if (buf == NULL || !udc_ep_is_busy(cfg)) {
+		return;
+	}
+
+	if (USB_EP_DIR_IS_IN(addr)) {
+		net_buf_pull(buf, ep->len);
+		if (buf->len > 0U) {
+			ep0_in_start(dev, buf);
+			return;
+		}
+		if (udc_ep_buf_has_zlp(buf)) {
+			udc_ep_buf_clear_zlp(buf);
+			(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, 0U);
+		}
+	} else {
+		net_buf_add(buf, ep->len);
+	}
+
+	ep_complete(dev, cfg);
+}
+
+/*
+ * One ACK lets a control transfer's data and status stages run, and it is given
+ * when the data stage is armed, or for a request without data at the status
+ * stage. A second one for the status stage could come after the host's next
+ * SETUP, and would acknowledge that before its data is taken.
+ */
+static int ep0_enqueue(const struct device *dev, struct udc_ep_config *const cfg,
+		       struct net_buf *const buf)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const struct udc_buf_info *bi = udc_get_buf_info(buf);
+
+	if (bi->status) {
+		if (cfg->addr == USB_CONTROL_EP_IN) {
+			if (data->addr_pending) {
+				/* The controller did this request itself */
+				data->addr_pending = false;
+				k_sem_give(&data->addr_sem);
+			} else if (data->ctrl_len == 0U) {
+				(void)Cy_USBHS_Cal_SendAckSetupDataStatusStage(&data->cal);
+			}
+		}
+		return udc_submit_ep_event(dev, buf, 0);
+	}
+
+	udc_buf_put(cfg, buf);
+	if (!bi->data) {
+		return 0;
+	}
+
+	if (cfg->addr == USB_CONTROL_EP_IN) {
+		ep0_in_start(dev, buf);
+		(void)Cy_USBHS_Cal_SendAckSetupDataStatusStage(&data->cal);
+		if (ep_state(dev, cfg->addr)->len == 0U) {
+			ep_complete(dev, cfg);
+		}
+	} else {
+		ep0_out_start(dev, buf);
+		(void)Cy_USBHS_Cal_SendAckSetupDataStatusStage(&data->cal);
+	}
+
+	return 0;
+}
+
+/* Data endpoints */
+
+static void ep_next(const struct device *dev, struct udc_ep_config *const cfg);
+
+/*
+ * The controller takes up to two packets into its endpoint memory whether a
+ * transfer is running or not. A full one then waits for the DMA by itself. A
+ * short or zero length one needs the driver: it is remembered until a transfer
+ * can take it, and the endpoint NAKs until then.
+ */
+static void ep_out_pending(const struct device *dev, const unsigned int idx)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, idx);
+	struct fx20_ep *ep = ep_state(dev, idx);
+	struct net_buf *buf = udc_buf_peek(cfg);
+	uint32_t size;
+	uint32_t total;
+
+	if (!ep->pending || ep->short_packet || buf == NULL || !udc_ep_is_busy(cfg)) {
+		return;
+	}
+
+	/* A full packet ahead of it has to reach the buffer first */
+	k_busy_wait(DMA_SETTLE_US);
+	if (!Cy_DMA_Channel_IsEnabled((DW_Type *)DW0_BASE, idx)) {
+		return; /* that filled the buffer: it goes to the next transfer */
+	}
+
+	ep->pending = false;
+	(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
+	size = MIN(ep->pending_size, ep->len);
+	if (size != ep->pending_size) {
+		LOG_ERR("Buffer of ep 0x%02x too small for a packet", idx);
+	}
+	/* Bytes received; queues a transfer for those of the short packet */
+	total = Cy_USBHS_App_ReadShortPacket(&ep->dma, size);
+	if (size != 0U) {
+		ep->len = total;
+		ep->short_packet = true;
+		(void)Cy_TrigMux_SwTrigger(TRIG_IN_MUX_0_USBHSDEV_TR_OUT0 + idx,
+					   CY_TRIGGER_TWO_CYCLES);
+	} else {
+		ep->seq++;
+		(void)Cy_USBHS_Cal_ClearZlpSlpIntrEnableMask(&data->cal, idx, CY_USB_ENDP_DIR_OUT,
+							     true);
+		net_buf_add(buf, total);
+		ep_complete(dev, cfg);
+		ep_next(dev, cfg);
+	}
+}
+
+/* Start the next queued transfer, if the endpoint is free */
+static void ep_next(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+	struct fx20_ep *ep = ep_state(dev, cfg->addr);
+	const uint32_t max = MIN(MAX_PACKETS * cfg->mps, MAX_XFER);
+	struct net_buf *buf;
+	bool queued;
+
+	while (!udc_ep_is_busy(cfg) && !cfg->stat.halted) {
+		buf = udc_buf_peek(cfg);
+		if (buf == NULL) {
+			return;
+		}
+
+		if (USB_EP_DIR_IS_IN(cfg->addr)) {
+			ep->len = MIN(buf->len, max);
+			if (ep->len == 0U) {
+				udc_ep_buf_clear_zlp(buf);
+				(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, idx);
+				ep_complete(dev, cfg);
+				continue;
+			}
+			udc_ep_set_busy(cfg, true);
+			queued = Cy_USBHS_App_QueueWrite(&ep->dma, buf->data, ep->len);
+		} else {
+			ep->len = MIN(net_buf_tailroom(buf), max);
+			if (ep->len >= cfg->mps) {
+				ep->len = ROUND_DOWN(ep->len, cfg->mps);
+			}
+			udc_ep_set_busy(cfg, true);
+			(void)Cy_USBHS_Cal_UpdateXferCount(&data->cal, idx, CY_USB_ENDP_DIR_OUT,
+							   ROUND_UP(ep->len, cfg->mps));
+			queued = Cy_USBHS_App_QueueRead(&ep->dma, net_buf_tail(buf), ep->len);
+			if (!ep->pending) {
+				(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx,
+								   CY_USB_ENDP_DIR_OUT, false);
+			}
+		}
+		if (!queued) {
+			LOG_ERR("Failed to queue ep 0x%02x", cfg->addr);
+		} else if (USB_EP_DIR_IS_OUT(cfg->addr)) {
+			ep_out_pending(dev, idx);
+		}
+		return;
+	}
+}
+
+static void ep_done(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
+	struct fx20_ep *ep = ep_state(dev, addr);
+	const unsigned int idx = USB_EP_GET_IDX(addr);
+	struct net_buf *buf = udc_buf_peek(cfg);
+
+	if (buf == NULL || !udc_ep_is_busy(cfg)) {
+		return;
+	}
+
+	if (USB_EP_DIR_IS_IN(addr)) {
+		net_buf_pull(buf, ep->len);
+		if (buf->len > 0U) {
+			udc_ep_set_busy(cfg, false);
+			ep_next(dev, cfg);
+			return;
+		}
+		if (udc_ep_buf_has_zlp(buf)) {
+			udc_ep_buf_clear_zlp(buf);
+			(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, idx);
+		}
+	} else {
+		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
+		net_buf_add(buf, ep->len);
+		if (net_buf_tailroom(buf) >= cfg->mps) {
+			/* The transfer was cut off at MAX_PACKETS: go on */
+			udc_ep_set_busy(cfg, false);
+			ep_next(dev, cfg);
+			return;
+		}
+	}
+
+	ep_complete(dev, cfg);
+	ep_next(dev, cfg);
+}
+
+/* A short packet, or with size 0 a zero length one, on an OUT endpoint */
+static void ep_out_short(const struct device *dev, const unsigned int idx, const uint16_t size)
+{
+	struct fx20_ep *ep;
+
+	if (idx == 0U) {
+		/* Endpoint 0's DMA waits for this trigger to take a short packet */
+		if (size != 0U) {
+			(void)Cy_TrigMux_SwTrigger(TRIG_IN_MUX_0_USBHSDEV_TR_OUT0,
+						   CY_TRIGGER_TWO_CYCLES);
+		}
+		return;
+	}
+
+	LOG_DBG("short packet of %u bytes on ep 0x%02x", size, idx);
+	ep = ep_state(dev, idx);
+	if (ep->pending) {
+		LOG_ERR("Lost a short packet on ep 0x%02x", idx);
+	}
+	ep->pending = true;
+	ep->pending_size = size;
+	ep_out_pending(dev, idx);
+}
+
+/* A short packet's DMA ends a transfer, however much room is left */
+static void ep_out_short_done(const struct device *dev, const uint8_t addr)
+{
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
+	struct net_buf *buf = udc_buf_peek(cfg);
+
+	if (buf == NULL || !udc_ep_is_busy(cfg)) {
+		return;
+	}
+
+	net_buf_add(buf, ep_state(dev, addr)->len);
+	ep_complete(dev, cfg);
+	ep_next(dev, cfg);
+}
+
+/* Bus events */
+
+static void report_reset(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (data->reset_pending) {
+		data->reset_pending = false;
+		udc_submit_event(dev, UDC_EVT_RESET, 0);
+	}
+}
+
+static void handle_bus_reset(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	cy_stc_usb_endp_config_t ep0 = {
+		.endpType = CY_USB_ENDP_TYPE_CTRL,
+		.endpDirection = CY_USB_ENDP_DIR_IN,
+		.valid = true,
+		.maxPktSize = EP0_MPS,
+	};
+
+	if (udc_is_suspended(dev)) {
+		udc_set_suspended(dev, false);
+	}
+
+	for (unsigned int i = 0; i < NUM_EPS; i++) {
+		ep_stop(dev, i);
+		ep_stop(dev, USB_EP_DIR_IN | i);
+		ep_state(dev, i)->pending = false;
+	}
+	(void)Cy_USBHS_Cal_FlushAllEndp(&data->cal, true, true);
+
+	(void)Cy_USBHS_Cal_EndpConfig(&data->cal, ep0);
+	ep_dma_setup(dev, USB_CONTROL_EP_OUT, EP0_MPS);
+	ep_dma_setup(dev, USB_CONTROL_EP_IN, EP0_MPS);
+	/* The controller takes the end of an OUT transfer as an edge */
+	(void)Cy_TrigMux_Connect(TRIG_IN_MUX_8_PDMA0_TR_OUT0, TRIG_OUT_MUX_8_USBHSDEV_TR_IN0, false,
+				 TRIGGER_TYPE_EDGE);
+	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT), false);
+	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN), false);
+
+	data->speed_hs = false;
+	data->addr_pending = false;
+	/*
+	 * The stack picks its descriptors by the speed it reads at the reset
+	 * event, and the Hi-Speed handshake comes after the reset: report it
+	 * then, or at the first SETUP when the host stays at full speed.
+	 */
+	data->reset_pending = true;
+	(void)Cy_USBHS_Cal_HandleReset(&data->cal);
+}
+
+/*
+ * Returns with the driver unlocked and locked again: the stack completes the
+ * status stage from its own thread.
+ */
+static void handle_set_address(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct usb_setup_packet set_addr = {
+		.bmRequestType = 0x00,
+		.bRequest = USB_SREQ_SET_ADDRESS,
+	};
+	uint8_t addr = 0U;
+
+	(void)Cy_USBHS_Cal_GetDevAddress(&data->cal, &addr);
+	LOG_DBG("address %u", addr);
+	set_addr.wValue = sys_cpu_to_le16(addr);
+
+	report_reset(dev);
+	k_sem_reset(&data->addr_sem);
+	data->addr_pending = true;
+	udc_setup_received(dev, &set_addr);
+
+	udc_unlock_internal(dev);
+	if (k_sem_take(&data->addr_sem, ADDR_TIMEOUT) != 0) {
+		LOG_WRN("The stack did not complete SET_ADDRESS");
+	}
+	udc_lock_internal(dev, K_FOREVER);
+}
+
+static void handle_setup(const struct device *dev, const uint32_t dat[2])
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	uint8_t setup[8];
+
+	sys_put_le32(dat[0], &setup[0]);
+	sys_put_le32(dat[1], &setup[4]);
+
+	report_reset(dev);
+	/* The controller does not end a stall of endpoint 0 by itself */
+	(void)Cy_USBHS_Cal_EndpSetClearStall(&data->cal, 0U, CY_USB_ENDP_DIR_IN, false);
+	/* The stack drops what it had queued; stop the hardware to match */
+	if (udc_ep_is_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN))) {
+		ep_stop(dev, USB_CONTROL_EP_IN);
+	}
+	if (udc_ep_is_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT))) {
+		ep_stop(dev, USB_CONTROL_EP_OUT);
+	}
+
+	data->ctrl_len = sys_get_le16(&setup[6]);
+	LOG_DBG("setup %02x %02x %04x %04x %04x", setup[0], setup[1], sys_get_le16(&setup[2]),
+		sys_get_le16(&setup[4]), data->ctrl_len);
+	udc_setup_received(dev, setup);
+}
+
+static void handle_dma(const struct device *dev, const uint32_t dat[2])
+{
+	const unsigned int dir = dat[0] < NUM_EPS ? DIR_OUT : DIR_IN;
+	const unsigned int idx = dat[0] % NUM_EPS;
+	const uint8_t addr = (dir == DIR_IN ? USB_EP_DIR_IN : 0U) | idx;
+	const uint32_t cause = dat[1] >> 8;
+	struct fx20_ep *ep = ep_state(dev, addr);
+
+	if (ep->seq != (uint8_t)dat[1]) {
+		return; /* the transfer was aborted meanwhile */
+	}
+	if (cause != CY_DMA_INTR_CAUSE_COMPLETION) {
+		LOG_ERR("DMA error %u on ep 0x%02x", cause, addr);
+		return;
+	}
+
+	LOG_DBG("DMA done on ep 0x%02x", addr);
+	if (idx == 0U) {
+		ep0_done(dev, addr);
+	} else if (dir == DIR_OUT && ep->short_packet) {
+		ep->short_packet = false;
+		ep_out_short_done(dev, addr);
+	} else {
+		ep_done(dev, addr);
+	}
+}
+
+static void udc_fx20_thread(void *p1, void *p2, void *p3)
+{
+	const struct device *dev = p1;
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct fx20_msg msg;
+
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	while (true) {
+		(void)k_msgq_get(&data->msgq, &msg, K_FOREVER);
+		udc_lock_internal(dev, K_FOREVER);
+
+		switch (msg.type) {
+		case CY_USB_CAL_MSG_RESET:
+			handle_bus_reset(dev);
+			break;
+		case CY_USB_CAL_MSG_HSGRANT:
+			data->speed_hs = true;
+			report_reset(dev);
+			break;
+		case CY_USB_CAL_MSG_SUDAV:
+			handle_setup(dev, msg.data);
+			break;
+		case CY_USB_CAL_MSG_SETADDR:
+			handle_set_address(dev);
+			break;
+		case CY_USB_CAL_MSG_OUT_SLP:
+			ep_out_short(dev, msg.data[0], msg.data[1]);
+			break;
+		case CY_USB_CAL_MSG_OUT_ZLP:
+			ep_out_short(dev, msg.data[0], 0U);
+			break;
+		case CY_USB_CAL_MSG_SUSP:
+			if (!udc_is_suspended(dev)) {
+				udc_set_suspended(dev, true);
+				udc_submit_event(dev, UDC_EVT_SUSPEND, 0);
+			}
+			break;
+		case CY_USB_CAL_MSG_RESUME_START:
+		case CY_USB_CAL_MSG_RESUME_END:
+			if (udc_is_suspended(dev)) {
+				udc_set_suspended(dev, false);
+				udc_submit_event(dev, UDC_EVT_RESUME, 0);
+			}
+			break;
+		case MSG_DMA:
+			handle_dma(dev, msg.data);
+			break;
+		default:
+			break;
+		}
+
+		udc_unlock_internal(dev);
+	}
+}
+
+/* The driver interface */
+
+static int udc_fx20_ep_enqueue(const struct device *dev, struct udc_ep_config *const cfg,
+			       struct net_buf *buf)
+{
+	if (USB_EP_GET_IDX(cfg->addr) == 0U) {
+		return ep0_enqueue(dev, cfg, buf);
+	}
+
+	udc_buf_put(cfg, buf);
+	ep_next(dev, cfg);
+
+	return 0;
+}
+
+static int udc_fx20_ep_dequeue(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	ep_stop(dev, cfg->addr);
+	udc_ep_cancel_queued(dev, cfg);
+	udc_ep_set_busy(cfg, false);
+
+	return 0;
+}
+
+static int udc_fx20_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+	const cy_stc_usb_endp_config_t ep = {
+		/* The controller layer numbers the types as USB does */
+		.endpType = (cy_en_usb_endp_type_t)(cfg->attributes & USB_EP_TRANSFER_TYPE_MASK),
+		.endpDirection = cal_dir(cfg->addr),
+		.valid = true,
+		.allowNakTillDmaRdy = USB_EP_DIR_IS_OUT(cfg->addr),
+		.endpNumber = idx,
+		.maxPktSize = cfg->mps,
+	};
+
+	if (idx == 0U) {
+		return 0;
+	}
+
+	if (!IS_ALIGNED(cfg->mps, 4)) {
+		LOG_ERR("Packet size %u of ep 0x%02x is not a multiple of 4", cfg->mps, cfg->addr);
+		return -ENOTSUP;
+	}
+
+	if (Cy_USBHS_Cal_EndpConfig(&data->cal, ep) != CY_USB_CAL_STATUS_SUCCESS) {
+		return -EIO;
+	}
+	ep_dma_setup(dev, cfg->addr, cfg->mps);
+	if (USB_EP_DIR_IS_OUT(cfg->addr)) {
+		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
+	}
+	/* Ends a stall, and resets the data toggle */
+	(void)Cy_USBHS_Cal_EndpSetClearStall(&data->cal, idx, cal_dir(cfg->addr), false);
+
+	return 0;
+}
+
+static int udc_fx20_ep_disable(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+	const cy_stc_usb_endp_config_t ep = {
+		.endpType = (cy_en_usb_endp_type_t)(cfg->attributes & USB_EP_TRANSFER_TYPE_MASK),
+		.endpDirection = cal_dir(cfg->addr),
+		.valid = false,
+		.endpNumber = idx,
+		.maxPktSize = cfg->mps,
+	};
+	struct fx20_ep *state = ep_state(dev, cfg->addr);
+
+	if (idx == 0U) {
+		return 0;
+	}
+
+	ep_stop(dev, cfg->addr);
+	if (state->pending) {
+		state->pending = false;
+		(void)Cy_USBHS_Cal_FlushEndp(&data->cal, idx, CY_USB_ENDP_DIR_OUT);
+	}
+	if (state->dma.valid) {
+		(void)Cy_USBHS_App_DisableEpDmaSet(&state->dma);
+	}
+
+	return Cy_USBHS_Cal_EndpConfig(&data->cal, ep) == CY_USB_CAL_STATUS_SUCCESS ? 0 : -EIO;
+}
+
+static int udc_fx20_ep_set_halt(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+
+	if (Cy_USBHS_Cal_EndpSetClearStall(&data->cal, idx, cal_dir(cfg->addr), true) !=
+	    CY_USB_CAL_STATUS_SUCCESS) {
+		return -EIO;
+	}
+	/* A stall of endpoint 0 lasts until the next SETUP packet */
+	if (idx != 0U) {
+		cfg->stat.halted = true;
+	}
+
+	return 0;
+}
+
+static int udc_fx20_ep_clear_halt(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+
+	if (idx == 0U) {
+		return 0;
+	}
+
+	if (Cy_USBHS_Cal_EndpSetClearStall(&data->cal, idx, cal_dir(cfg->addr), false) !=
+	    CY_USB_CAL_STATUS_SUCCESS) {
+		return -EIO;
+	}
+	cfg->stat.halted = false;
+	ep_next(dev, cfg);
+
+	return 0;
+}
+
+static int udc_fx20_set_address(const struct device *dev, const uint8_t addr)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(addr);
+
+	return 0; /* the controller did it itself */
+}
+
+static int udc_fx20_host_wakeup(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	return -ENOTSUP;
+}
+
+static enum udc_bus_speed udc_fx20_device_speed(const struct device *dev)
+{
+	const struct udc_fx20_data *data = udc_get_private(dev);
+
+	return data->speed_hs ? UDC_BUS_SPEED_HS : UDC_BUS_SPEED_FS;
+}
+
+static int udc_fx20_enable(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	Cy_DMA_Enable((DW_Type *)DW0_BASE);
+	Cy_DMA_Enable((DW_Type *)DW1_BASE);
+
+	irq_enable(DT_INST_IRQN(0));
+	/* No L1 sleep: it is not handled */
+	(void)Cy_USBHS_Cal_LpmSetClearNYET(&data->cal, true);
+	(void)Cy_USBHS_Cal_ClearAllDevCtrlIntr(&data->cal);
+	(void)Cy_USBHS_Cal_EnableReqDevCtrlIntr(&data->cal);
+	(void)Cy_USBHS_Cal_EnableCtrlSlpIntr(&data->cal);
+	(void)Cy_USBHS_Cal_ConnUsbPins(&data->cal);
+
+	return 0;
+}
+
+static int udc_fx20_disable(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	(void)Cy_USBHS_Cal_DisconUsbPins(&data->cal);
+	(void)Cy_USBHS_Cal_DisableAllDevCtrlIntr(&data->cal);
+	irq_disable(DT_INST_IRQN(0));
+	for (unsigned int i = 0; i < NUM_EPS; i++) {
+		ep_stop(dev, i);
+		ep_stop(dev, USB_EP_DIR_IN | i);
+	}
+	k_msgq_purge(&data->msgq);
+
+	return 0;
+}
+
+static int udc_fx20_init(const struct device *dev)
+{
+	const struct udc_fx20_config *config = dev->config;
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	data->cal.pCalBase = &config->base->USBHSDEV;
+	data->cal.pPhyBase = &config->base->USBHSPHY;
+	Cy_USBHS_Cal_Init(&data->cal, (void *)dev, udc_fx20_cal_msg);
+	if (data->cal.clkSrcType == USB2REF_CLK_SRC_UNKNOWN) {
+		LOG_ERR("The USB PHY's PLL did not lock");
+		return -EIO;
+	}
+	LOG_INF("PHY PLL locked to the %s",
+		data->cal.clkSrcType == USB2REF_CLK_SRC_ECO ? "crystal" : "external clock");
+
+	if (udc_ep_enable_internal(dev, USB_CONTROL_EP_OUT, USB_EP_TYPE_CONTROL, EP0_MPS, 0) ||
+	    udc_ep_enable_internal(dev, USB_CONTROL_EP_IN, USB_EP_TYPE_CONTROL, EP0_MPS, 0)) {
+		LOG_ERR("Failed to enable the control endpoint");
+		return -EIO;
+	}
+
+	config->irq_config();
+
+	return 0;
+}
+
+static int udc_fx20_shutdown(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (udc_ep_disable_internal(dev, USB_CONTROL_EP_OUT) ||
+	    udc_ep_disable_internal(dev, USB_CONTROL_EP_IN)) {
+		LOG_ERR("Failed to disable the control endpoint");
+		return -EIO;
+	}
+	(void)Cy_USBHS_Cal_DeinitPLL(&data->cal);
+
+	return 0;
+}
+
+static int register_ep(const struct device *dev, struct udc_ep_config *const cfg,
+		       const uint8_t addr)
+{
+	cfg->addr = addr;
+	cfg->caps.in = USB_EP_DIR_IS_IN(addr);
+	cfg->caps.out = USB_EP_DIR_IS_OUT(addr);
+	if (USB_EP_GET_IDX(addr) == 0U) {
+		cfg->caps.control = 1;
+		cfg->caps.mps = EP0_MPS;
+	} else {
+		cfg->caps.bulk = 1;
+		cfg->caps.interrupt = 1;
+		cfg->caps.mps = EPX_MPS;
+	}
+
+	return udc_register_ep(dev, cfg);
+}
+
+static int udc_fx20_preinit(const struct device *dev)
+{
+	const struct udc_fx20_config *config = dev->config;
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_data *udc = dev->data;
+	int err = 0;
+
+	k_mutex_init(&udc->mutex);
+	k_sem_init(&data->addr_sem, 0, 1);
+	k_msgq_init(&data->msgq, data->msgq_buf, sizeof(struct fx20_msg),
+		    sizeof(data->msgq_buf) / sizeof(struct fx20_msg));
+
+	udc->caps.hs = true;
+	udc->caps.mps0 = UDC_MPS0_64;
+	udc->caps.out_ack = true;
+	udc->caps.addr_before_status = true;
+
+	for (unsigned int i = 0; i < NUM_EPS && err == 0; i++) {
+		err = register_ep(dev, &config->ep_out[i], i);
+		if (err == 0) {
+			err = register_ep(dev, &config->ep_in[i], USB_EP_DIR_IN | i);
+		}
+	}
+	if (err != 0) {
+		LOG_ERR("Failed to register endpoint");
+		return err;
+	}
+
+	k_thread_create(&data->thread, config->stack, config->stack_size, udc_fx20_thread,
+			(void *)dev, NULL, NULL,
+			K_PRIO_COOP(CONFIG_UDC_INFINEON_FX20_THREAD_PRIORITY), K_ESSENTIAL,
+			K_NO_WAIT);
+	k_thread_name_set(&data->thread, dev->name);
+
+	return 0;
+}
+
+static void udc_fx20_lock(const struct device *dev)
+{
+	udc_lock_internal(dev, K_FOREVER);
+}
+
+static void udc_fx20_unlock(const struct device *dev)
+{
+	udc_unlock_internal(dev);
+}
+
+static const struct udc_api udc_fx20_api = {
+	.lock = udc_fx20_lock,
+	.unlock = udc_fx20_unlock,
+	.device_speed = udc_fx20_device_speed,
+	.init = udc_fx20_init,
+	.enable = udc_fx20_enable,
+	.disable = udc_fx20_disable,
+	.shutdown = udc_fx20_shutdown,
+	.set_address = udc_fx20_set_address,
+	.host_wakeup = udc_fx20_host_wakeup,
+	.ep_enable = udc_fx20_ep_enable,
+	.ep_disable = udc_fx20_ep_disable,
+	.ep_set_halt = udc_fx20_ep_set_halt,
+	.ep_clear_halt = udc_fx20_ep_clear_halt,
+	.ep_enqueue = udc_fx20_ep_enqueue,
+	.ep_dequeue = udc_fx20_ep_dequeue,
+};
+
+BUILD_ASSERT(DT_NUM_INST_STATUS_OKAY(DT_DRV_COMPAT) == 1, "The chip has one such controller");
+BUILD_ASSERT(DT_INST_NUM_IRQS(0) == 1 + 2 * NUM_EPS,
+	     "One USB interrupt and two DMA channels per endpoint are needed");
+
+/* Interrupt 0 is the controller's, the DMA channels' follow */
+#define DMA_IRQ(i, _)                                                                              \
+	IRQ_CONNECT(DT_INST_IRQ_BY_IDX(0, UTIL_INC(i), irq),                                       \
+		    DT_INST_IRQ_BY_IDX(0, UTIL_INC(i), priority), udc_fx20_dma_isr,                \
+		    UINT_TO_POINTER(i), 0);                                                        \
+	irq_enable(DT_INST_IRQ_BY_IDX(0, UTIL_INC(i), irq))
+
+static void udc_fx20_irq_config(void)
+{
+	IRQ_CONNECT(DT_INST_IRQ_BY_IDX(0, 0, irq), DT_INST_IRQ_BY_IDX(0, 0, priority),
+		    udc_fx20_usb_isr, DEVICE_DT_INST_GET(0), 0);
+	LISTIFY(UTIL_DEC(DT_INST_NUM_IRQS(0)), DMA_IRQ, (;));
+}
+
+K_KERNEL_STACK_DEFINE(udc_fx20_stack, CONFIG_UDC_INFINEON_FX20_STACK_SIZE);
+
+static struct udc_ep_config ep_in[NUM_EPS];
+static struct udc_ep_config ep_out[NUM_EPS];
+
+static const struct udc_fx20_config udc_fx20_config = {
+	.base = (MXS40USBHSDEV_Type *)DT_INST_REG_ADDR(0),
+	.ep_in = ep_in,
+	.ep_out = ep_out,
+	.irq_config = udc_fx20_irq_config,
+	.stack = udc_fx20_stack,
+	.stack_size = K_KERNEL_STACK_SIZEOF(udc_fx20_stack),
+};
+
+static struct udc_fx20_data udc_fx20_priv;
+
+static struct udc_data udc_fx20_udc_data = {
+	.mutex = Z_MUTEX_INITIALIZER(udc_fx20_udc_data.mutex),
+	.priv = &udc_fx20_priv,
+};
+
+DEVICE_DT_INST_DEFINE(0, udc_fx20_preinit, NULL, &udc_fx20_udc_data, &udc_fx20_config, POST_KERNEL,
+		      CONFIG_KERNEL_INIT_PRIORITY_DEVICE, &udc_fx20_api);

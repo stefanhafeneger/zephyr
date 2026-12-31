@@ -30,3 +30,20 @@ zephyr_library_sources_ifdef(CONFIG_UDC_SAM_USBHS udc_sam_usbhs.c)
 zephyr_library_sources_ifdef(CONFIG_UDC_BFLB_V1 udc_bflb_v1.c)
 zephyr_library_sources_ifdef(CONFIG_UDC_INFINEON_FX3 udc_infineon_fx3.c)
 zephyr_library_sources_ifdef(CONFIG_UDC_INFINEON_USBFS udc_infineon_usbfs.c)
+if(CONFIG_UDC_INFINEON_FX20)
+  # Infineon's USBFXStack, fetched by west: it ships no Zephyr build files
+  set(usbfxstack_dir ${ZEPHYR_HAL_INFINEON_MODULE_DIR}/../usbfxstack/sources)
+  if(NOT EXISTS ${usbfxstack_dir})
+    message(FATAL_ERROR "USBFXStack is missing: run 'west update usbfxstack'")
+  endif()
+  zephyr_library_include_directories(
+    ${usbfxstack_dir}/fx_usb_common
+    ${usbfxstack_dir}/fx_utils
+    ${usbfxstack_dir}/hb_dma
+  )
+  zephyr_library_sources(
+    udc_infineon_fx20.c
+    ${usbfxstack_dir}/fx_usb_common/cy_usbhs_cal_drv.c
+    ${usbfxstack_dir}/fx_utils/cy_usbhs_dw_wrapper.c
+  )
+endif()

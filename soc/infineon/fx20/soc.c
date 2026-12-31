@@ -18,6 +18,7 @@
 #define USB_PLL_PATH  2U /* clock path 2 goes through PLL1 */
 #define USB_CLK_HF    2U /* the root clock of the full-speed USB block */
 #define USB_RESET_DIV 2U /* 16-bit peripheral clock divider number */
+#define ECO_HZ        24000000U
 
 /* IMO (8 MHz) -> PLL0 -> CLK_HF0, the tree of Infineon's KIT_FX20_FMC_001 setup */
 static void clock_init(void)
@@ -50,6 +51,21 @@ static void clock_init(void)
 
 	ARG_UNUSED(status);
 }
+
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
+/* The 24 MHz crystal, the reference of the Hi-Speed PHY; values of Infineon's kit setup */
+static void eco_init(void)
+{
+	cy_en_sysclk_status_t status;
+
+	status = Cy_SysClk_EcoConfigure(ECO_HZ, 18U /* pF */, 50U /* ohm */, 100U /* uW */);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_EcoEnable(3000U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+
+	ARG_UNUSED(status);
+}
+#endif
 
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 /* The full-speed USB block: 48 MHz on CLK_HF2, and 100 kHz to time bus resets */
@@ -99,6 +115,9 @@ void soc_early_init_hook(void)
 	Cy_WDT_Disable();
 
 	clock_init();
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
+	eco_init();
+#endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 	usbfs_clock_init();
 #endif

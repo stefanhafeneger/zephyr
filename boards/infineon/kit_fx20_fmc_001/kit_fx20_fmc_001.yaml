@@ -7,6 +7,8 @@ type: mcu
 arch: arm
 toolchain:
   - zephyr
+supported:
+  - usbd
 ram: 125
 flash: 512
 vendor: infineon

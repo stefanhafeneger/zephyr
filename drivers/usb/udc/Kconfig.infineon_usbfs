@@ -6,6 +6,7 @@ config UDC_INFINEON_USBFS
 	default y
 	depends on DT_HAS_INFINEON_USBFS_ENABLED
 	select USE_INFINEON_USBFS
+	select USE_INFINEON_DMA
 	help
 	  Driver for Infineon's full-speed USB device block (MXUSBFS).
 
