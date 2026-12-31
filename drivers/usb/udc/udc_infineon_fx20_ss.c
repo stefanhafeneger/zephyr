@@ -47,7 +47,10 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 /* 16-bit peripheral clock divider number for the 1 MHz of the PHYs' ADC */
 #define SAR_DIV 1U
 
-/* As USBFXStack waits between disabling a socket and setting it up again */
+/*
+ * As USBFXStack waits after disabling a running socket. One that finished its
+ * transfer is at rest already, and waiting there would cost every transfer.
+ */
 #define SOCKET_IDLE_US 50U
 
 /* What one descriptor moves in the stack's buffer: whole packets, below 64 KB */
@@ -163,7 +166,6 @@ static void dma_start(const struct device *dev, const uint8_t addr, uint8_t *con
 	}
 
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, sock);
-	k_busy_wait(SOCKET_IDLE_US);
 	(void)Cy_HBDma_SetDescriptor(dscr_of(addr), &dscr);
 	(void)Cy_HBDma_SetSocketConfig(&data->hbdma, sock, &conf);
 	(void)Cy_HBDma_SocketEnable(&data->hbdma, sock);
@@ -348,8 +350,8 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	fx20_ep_state(dev, addr)->seq++;
 	irq_unlock(key);
 
-	/* The stack's buffer goes back to its owner: let the DMA come to rest */
-	if (fx20_ep_state(dev, addr)->direct && udc_ep_is_busy(cfg)) {
+	/* Before the socket or the buffer is used again: let the DMA come to rest */
+	if (udc_ep_is_busy(cfg)) {
 		k_busy_wait(SOCKET_IDLE_US);
 	}
 
