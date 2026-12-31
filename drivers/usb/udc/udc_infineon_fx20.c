@@ -588,6 +588,7 @@ void fx20_handle_setup(const struct device *dev, const uint32_t dat[2])
 	/* The controller does not end a stall of endpoint 0 by itself */
 	if (!data->speed_ss) {
 		(void)Cy_USBHS_Cal_EndpSetClearStall(&data->cal, 0U, CY_USB_ENDP_DIR_IN, false);
+		fx20_ss_usb2_setup(dev);
 	}
 	/* The stack drops what it had queued; stop the hardware to match */
 	if (udc_ep_is_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN))) {
@@ -643,6 +644,7 @@ static void udc_fx20_thread(void *p1, void *p2, void *p3)
 		switch (msg.type) {
 		case CY_USB_CAL_MSG_RESET:
 			handle_bus_reset(dev);
+			fx20_ss_usb2_reset(dev);
 			break;
 		case CY_USB_CAL_MSG_HSGRANT:
 			data->speed_hs = true;
@@ -898,7 +900,7 @@ static int udc_fx20_enable(const struct device *dev)
 	Cy_DMA_Enable((DW_Type *)DW1_BASE);
 
 	if (udc_caps(dev).ss) {
-		fx20_ss_connect(dev); /* Hi-Speed follows if that fails */
+		fx20_ss_start(dev); /* Hi-Speed follows if that fails */
 	} else {
 		fx20_hs_connect(dev);
 	}

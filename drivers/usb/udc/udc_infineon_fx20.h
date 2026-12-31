@@ -35,6 +35,7 @@ enum {
 /* Message types of our own, after those of the controller layers */
 #define MSG_DMA    0x1000U /* a DataWire channel finished */
 #define MSG_SS_DMA 0x1001U /* a high-bandwidth DMA socket finished */
+#define MSG_SS_TRY 0x1002U /* time to try SuperSpeed again */
 
 struct fx20_msg {
 	uint32_t type;
@@ -68,6 +69,9 @@ struct udc_fx20_data {
 	uint64_t retry_used; /* blocks of the retry buffer in use */
 	bool en_64k;         /* how the DMA counts in its descriptors */
 	bool ss_connected;   /* the SuperSpeed terminations are on */
+	uint8_t ss_fails;    /* SuperSpeed attempts in a row that failed */
+	bool ss_retry;       /* try again at the next USB 2.0 bus reset */
+	struct k_timer ss_timer;
 #endif
 	struct fx20_ep ep[2][NUM_EPS];
 	struct k_thread thread;
@@ -105,8 +109,12 @@ void fx20_hs_disconnect(const struct device *dev);
 #ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
 
 int fx20_ss_init(const struct device *dev);
-void fx20_ss_connect(const struct device *dev);
+/* Connect SuperSpeed, forgetting earlier failures */
+void fx20_ss_start(const struct device *dev);
 void fx20_ss_disconnect(const struct device *dev);
+/* What the USB 2.0 half sees, to try SuperSpeed again after a failure */
+void fx20_ss_usb2_setup(const struct device *dev);
+void fx20_ss_usb2_reset(const struct device *dev);
 /* A message the Hi-Speed half does not know */
 void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg);
 /* The data stage of a control transfer, its buffer queued on the endpoint */
@@ -126,7 +134,15 @@ static inline int fx20_ss_init(const struct device *dev)
 	return 0;
 }
 
-static inline void fx20_ss_connect(const struct device *dev)
+static inline void fx20_ss_start(const struct device *dev)
+{
+}
+
+static inline void fx20_ss_usb2_setup(const struct device *dev)
+{
+}
+
+static inline void fx20_ss_usb2_reset(const struct device *dev)
 {
 }
 

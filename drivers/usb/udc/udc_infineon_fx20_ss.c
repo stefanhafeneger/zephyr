@@ -36,6 +36,11 @@ LOG_MODULE_DECLARE(udc_infineon_fx20, CONFIG_UDC_DRIVER_LOG_LEVEL);
 #define EP0_MPS_SS 512U
 #define BUF_SIZE   CONFIG_UDC_INFINEON_FX20_SS_BUFFER_SIZE
 
+/* Failures in a row before staying at USB 2.0, as the FX3 driver and USBFXStack allow */
+#define SS_TRIES     5U
+/* From the USB 2.0 reset to the next try, as USBFXStack waits: enumeration is over */
+#define SS_TRY_DELAY K_MSEC(400)
+
 BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 
 /* 16-bit peripheral clock divider number for the 1 MHz of the PHYs' ADC */
@@ -486,7 +491,7 @@ static void bus_reset(const struct device *dev)
 	(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
 }
 
-void fx20_ss_connect(const struct device *dev)
+static void ss_connect(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 
@@ -503,10 +508,51 @@ void fx20_ss_connect(const struct device *dev)
 	data->ss_connected = true;
 }
 
+void fx20_ss_start(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	data->ss_fails = 0U;
+	data->ss_retry = false;
+	ss_connect(dev);
+}
+
+/*
+ * The host talks USB 2.0 to us after a failure: as the FX3 driver and USBFXStack
+ * do, try SuperSpeed again at its next bus reset, with USB 2.0 kept up until a
+ * link is there.
+ */
+void fx20_ss_usb2_setup(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (!data->ss_connected && data->ss_fails > 0U && data->ss_fails < SS_TRIES) {
+		data->ss_retry = true;
+	}
+}
+
+void fx20_ss_usb2_reset(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (data->ss_retry && !data->ss_connected) {
+		data->ss_retry = false;
+		k_timer_start(&data->ss_timer, SS_TRY_DELAY, K_NO_WAIT);
+	}
+}
+
+static void try_timer(struct k_timer *timer)
+{
+	const struct fx20_msg msg = {.type = MSG_SS_TRY};
+
+	fx20_post_msg(udc_get_private(k_timer_user_data_get(timer)), &msg);
+}
+
 void fx20_ss_disconnect(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 
+	k_timer_stop(&data->ss_timer);
 	if (!data->ss_connected) {
 		return;
 	}
@@ -515,17 +561,20 @@ void fx20_ss_disconnect(const struct device *dev)
 	(void)Cy_USBSS_Cal_DisConnect(&data->ss);
 	(void)Cy_USBSS_Cal_EnableProtIntr(&data->ss, false);
 	(void)Cy_USBSS_Cal_EnableMainIntr(&data->ss, false);
-	for (unsigned int i = 0; i < NUM_EPS; i++) {
-		fx20_ss_ep_stop(dev, i);
-		fx20_ss_ep_stop(dev, USB_EP_DIR_IN | i);
+	/* After a failed retry the endpoints are busy at USB 2.0: leave them */
+	if (data->speed_ss) {
+		for (unsigned int i = 0; i < NUM_EPS; i++) {
+			fx20_ss_ep_stop(dev, i);
+			fx20_ss_ep_stop(dev, USB_EP_DIR_IN | i);
+		}
+		udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT), false);
+		udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN), false);
+		data->speed_ss = false;
 	}
 	(void)Cy_USBSS_Cal_FlushAllEndpSocket(&data->ss);
 	Cy_USBSS_Cal_EndpReset(&data->ss, 0U, CY_USB_ENDP_DIR_OUT);
-	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT), false);
-	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN), false);
 
 	data->ss_connected = false;
-	data->speed_ss = false;
 }
 
 static void handle_dma(const struct device *dev, const uint32_t dat[2])
@@ -549,6 +598,12 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 	struct udc_fx20_data *data = udc_get_private(dev);
 
 	switch (msg->type) {
+	case MSG_SS_TRY:
+		if (udc_is_enabled(dev) && !data->ss_connected) {
+			LOG_INF("Trying SuperSpeed again");
+			ss_connect(dev);
+		}
+		break;
 	case MSG_SS_DMA:
 		handle_dma(dev, msg->data);
 		break;
@@ -559,12 +614,16 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 		bus_reset(dev);
 		break;
 	case CY_USBSS_CAL_MSG_LNK_RESET:
-		bus_reset(dev);
+		/* A retry, with USB 2.0 up, has no link to reset until it connects */
+		if (data->speed_ss || !data->hs_connected) {
+			bus_reset(dev);
+		}
 		break;
 	case CY_USB_CAL_MSG_PROT_SUTOK:
 		fx20_handle_setup(dev, msg->data);
 		break;
 	case CY_USBSS_CAL_MSG_PORT_CONFIGURED:
+		data->ss_fails = 0U;
 		LOG_INF("SuperSpeed link up");
 		break;
 	case CY_USBSS_CAL_MSG_LNK_DISCONNECT:
@@ -572,9 +631,14 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 	case CY_USB_CAL_MSG_PROT_TIMEOUT_PORT_CAP:
 	case CY_USB_CAL_MSG_PROT_TIMEOUT_PORT_CFG:
 		if (data->ss_connected) {
-			LOG_WRN("No SuperSpeed link (event %u), trying Hi-Speed", msg->type);
+			data->ss_fails++;
+			LOG_WRN("No SuperSpeed link (event %u), %u in a row", msg->type,
+				data->ss_fails);
 			fx20_ss_disconnect(dev);
-			fx20_hs_connect(dev);
+			/* Still on after a retry */
+			if (!data->hs_connected) {
+				fx20_hs_connect(dev);
+			}
 		}
 		break;
 	case CY_USBSS_CAL_MSG_USB3_U3_SUSPEND:
@@ -675,6 +739,8 @@ int fx20_ss_init(const struct device *dev)
 	data->en_64k = Cy_SysLib_GetDeviceRevision() != 0x11U;
 
 	irq_config();
+	k_timer_init(&data->ss_timer, try_timer, NULL);
+	k_timer_user_data_set(&data->ss_timer, (void *)dev);
 
 	return 0;
 }
