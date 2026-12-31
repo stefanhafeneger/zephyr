@@ -1007,7 +1007,8 @@ static int udc_fx20_preinit(const struct device *dev)
 
 	udc->caps.hs = true;
 	udc->caps.ss = IS_ENABLED(CONFIG_UDC_INFINEON_FX20_SUPERSPEED) &&
-		       DT_INST_ENUM_IDX_OR(0, maximum_speed, 3) >= 3;
+		       DT_INST_ENUM_IDX_OR(0, maximum_speed, 4) >= 3;
+	udc->caps.ssp = udc->caps.ss && DT_INST_ENUM_IDX_OR(0, maximum_speed, 4) >= 4;
 	udc->caps.mps0 = UDC_MPS0_64;
 	udc->caps.out_ack = true;
 	udc->caps.addr_before_status = true;

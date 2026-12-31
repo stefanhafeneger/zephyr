@@ -566,8 +566,10 @@ static void ss_connect(const struct device *dev)
 	(void)Cy_USBSS_Cal_EnableLinkIntr(&data->ss, true);
 	(void)Cy_USBSS_Cal_EnableProtIntr(&data->ss, true);
 	(void)Cy_USBSS_Cal_EnableMainIntr(&data->ss, true);
-	/* One lane at 5 Gbps: the stack has no SuperSpeedPlus descriptors */
-	if (Cy_USBSS_Cal_Connect(&data->ss, CY_USBD_USB_DEV_SS_GEN1) != CY_USB_CAL_STATUS_SUCCESS) {
+	/* Ask for the most: the link trains down to what the port and cable do */
+	if (Cy_USBSS_Cal_Connect(&data->ss, udc_caps(dev).ssp ? CY_USBD_USB_DEV_SS_GEN2X2
+							      : CY_USBD_USB_DEV_SS_GEN1) !=
+	    CY_USB_CAL_STATUS_SUCCESS) {
 		LOG_ERR("Failed to connect SuperSpeed");
 	}
 	data->ss_connected = true;
@@ -689,7 +691,10 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 		break;
 	case CY_USBSS_CAL_MSG_PORT_CONFIGURED:
 		data->ss_fails = 0U;
-		LOG_INF("SuperSpeed link up");
+		/* As USBFXStack: the adapter sends slower at 5 Gbps per lane */
+		Cy_HBDma_SetUsbEgressAdapterDelay(&data->hbdma, data->ss.gen2Enabled ? 0U : 3U);
+		LOG_INF("SuperSpeed link up: Gen %ux%u", data->ss.gen2Enabled ? 2U : 1U,
+			data->ss.dualLaneEnabled ? 2U : 1U);
 		break;
 	case CY_USBSS_CAL_MSG_LNK_DISCONNECT:
 	case CY_USB_CAL_MSG_PROT_HOST_ERR:
