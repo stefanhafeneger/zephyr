@@ -115,11 +115,12 @@ void soc_early_init_hook(void)
 	Cy_WDT_Disable();
 
 	clock_init();
+	/* The library's delays, which time the steps below, go by this */
+	SystemCoreClockUpdate();
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
 	eco_init();
 #endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 	usbfs_clock_init();
 #endif
-	SystemCoreClockUpdate();
 }
