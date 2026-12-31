@@ -475,7 +475,13 @@ static void bus_reset(const struct device *dev)
 	(void)retry_alloc(data, ep0_in, 1U);
 	Cy_USBSS_Cal_SetEndpRetryOffset(&data->ss, 0U, ep0_in->retry_at << 8);
 	Cy_USBSS_Cal_EndpReset(&data->ss, 0U, CY_USB_ENDP_DIR_IN);
-	(void)Cy_USBSS_Cal_FlushEPM(&data->ss, false);
+	/*
+	 * A reset in the middle of a transfer can leave the endpoint memory
+	 * stuck while it reads as empty: then nothing is sent any more, endpoint
+	 * 0 included. Flush it regardless, as Infineon's Cy_USBD_FlushEndpAll()
+	 * does.
+	 */
+	(void)Cy_USBSS_Cal_FlushEPM(&data->ss, true);
 	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_OUT), false);
 	udc_ep_set_busy(udc_get_ep_cfg(dev, USB_CONTROL_EP_IN), false);
 
