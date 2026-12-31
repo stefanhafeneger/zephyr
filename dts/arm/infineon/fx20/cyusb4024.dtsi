@@ -1,0 +1,39 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <arm/armv7-m.dtsi>
+#include <mem.h>
+
+/ {
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-m4f";
+			reg = <0>;
+		};
+	};
+
+	/* 128 KB, of which the last 2176 bytes are reserved for system use. */
+	sram0: memory@8000000 {
+		compatible = "mmio-sram";
+		reg = <0x08000000 0x1f780>;
+	};
+
+	soc {
+		flash0: flash@10000000 {
+			compatible = "soc-nv-flash";
+			reg = <0x10000000 DT_SIZE_K(512)>;
+			write-block-size = <512>;
+			erase-block-size = <512>;
+		};
+	};
+};
+
+&nvic {
+	arm,num-irq-priority-bits = <3>;
+};

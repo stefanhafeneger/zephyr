@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+family:
+  - name: infineon_fx20
+    series:
+      - name: fx20
+        socs:
+          - name: cyusb4024

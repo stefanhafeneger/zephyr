@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+identifier: kit_fx20_fmc_001
+name: EZ-USB FX20 Development Kit (KIT_FX20_FMC_001)
+type: mcu
+arch: arm
+toolchain:
+  - zephyr
+ram: 125
+flash: 512
+vendor: infineon

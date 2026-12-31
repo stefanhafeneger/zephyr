@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+board:
+  name: kit_fx20_fmc_001
+  full_name: EZ-USB FX20 Development Kit (KIT_FX20_FMC_001)
+  vendor: infineon
+  socs:
+    - name: cyusb4024

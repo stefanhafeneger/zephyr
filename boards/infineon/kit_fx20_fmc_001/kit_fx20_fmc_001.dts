@@ -1,0 +1,18 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+#include <infineon/fx20/cyusb4024.dtsi>
+
+/ {
+	model = "EZ-USB FX20 Development Kit (KIT_FX20_FMC_001)";
+	compatible = "infineon,kit-fx20-fmc-001";
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+	};
+};

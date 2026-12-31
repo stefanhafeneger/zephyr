@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+if SOC_SERIES_FX20
+
+config NUM_IRQS
+	default 142
+
+# The Cortex-M4 clock that soc.c sets up.
+config SYS_CLOCK_HW_CYCLES_PER_SEC
+	default 150000000
+
+endif # SOC_SERIES_FX20

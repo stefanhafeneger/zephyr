@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config SOC_FAMILY_INFINEON_FX20
+	bool
+	# Infineon's peripheral driver library has this chip among its CAT1A devices.
+	select SOC_FAMILY_INFINEON_CAT1
+	select SOC_FAMILY_INFINEON_CAT1A
+
+config SOC_FAMILY
+	default "infineon_fx20" if SOC_FAMILY_INFINEON_FX20
+
+config SOC_SERIES_FX20
+	bool
+	select SOC_FAMILY_INFINEON_FX20
+
+config SOC_SERIES
+	default "fx20" if SOC_SERIES_FX20
+
+config SOC_CYUSB4024
+	bool
+	select SOC_SERIES_FX20
+	help
+	  CYUSB4024: EZ-USB FX20 with a Cortex-M4 and a Cortex-M0+, 512 KB of
+	  flash and 128 KB of SRAM.
+
+config SOC
+	default "cyusb4024" if SOC_CYUSB4024
+
+config SOC_PART_NUMBER
+	default "CYUSB4024_BZXI" if SOC_CYUSB4024
