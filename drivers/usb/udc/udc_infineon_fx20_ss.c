@@ -463,14 +463,24 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 		return 0;
 	}
 
-	if (!halt && udc_ep_is_busy(cfg)) {
-		/* Start the transfer again, from where its buffer stands */
-		fx20_ss_ep_stop(dev, cfg->addr);
-		udc_ep_set_busy(cfg, false);
+	if (!halt) {
+		/*
+		 * Resetting a send endpoint during a transfer can leave it unable
+		 * to send, unless the controller's clock stops meanwhile, as in
+		 * Infineon's example. Not for OUT: while the other direction
+		 * streamed, that lost the link.
+		 */
+		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, dir == CY_USB_ENDP_DIR_IN);
+		if (udc_ep_is_busy(cfg)) {
+			/* Start the transfer again, from where its buffer stands */
+			fx20_ss_ep_stop(dev, cfg->addr);
+			udc_ep_set_busy(cfg, false);
+		}
 	}
 
 	if (Cy_USBSS_Cal_EndpSetClearStall(&data->ss, idx, dir, halt) !=
 	    CY_USB_CAL_STATUS_SUCCESS) {
+		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, false);
 		return -EIO;
 	}
 	cfg->stat.halted = halt;
@@ -478,6 +488,7 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 	if (!halt) {
 		Cy_USBSS_Cal_EndpReset(&data->ss, idx, dir);
 		(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, dir, 0U);
+		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, false);
 		fx20_ss_ep_next(dev, cfg);
 	}
 
