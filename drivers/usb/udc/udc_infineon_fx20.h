@@ -1,0 +1,180 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* What the two halves of the EZ-USB FX20 device controller driver share */
+
+#ifndef ZEPHYR_DRIVERS_USB_UDC_UDC_INFINEON_FX20_H_
+#define ZEPHYR_DRIVERS_USB_UDC_UDC_INFINEON_FX20_H_
+
+#include "udc_common.h"
+
+#include <zephyr/drivers/usb/udc.h>
+#include <zephyr/kernel.h>
+
+#include <cy_device.h>
+#include <cy_dma.h>
+
+/* USBFXStack's headers rely on this order */
+#include <cy_usb_common.h>
+#include <cy_usbhs_cal_drv.h>
+#include <cy_usbhs_dw_wrapper.h>
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+#include <cy_hbdma.h>
+#include <cy_usbss_cal_drv.h>
+#endif
+
+#define NUM_EPS DT_INST_PROP(0, num_bidir_endpoints)
+
+enum {
+	DIR_OUT,
+	DIR_IN,
+};
+
+/* Message types of our own, after those of the controller layers */
+#define MSG_DMA    0x1000U /* a DataWire channel finished */
+#define MSG_SS_DMA 0x1001U /* a high-bandwidth DMA socket finished */
+
+struct fx20_msg {
+	uint32_t type;
+	uint32_t data[2];
+};
+
+struct fx20_ep {
+	cy_stc_app_endp_dma_set_t dma;
+	uint32_t len; /* bytes of the running transfer */
+	bool pending; /* a short or zero length OUT packet waits for a transfer */
+	uint16_t pending_size;
+	uint8_t seq;      /* counts aborts, to drop late DMA interrupts */
+	uint16_t retry;   /* SuperSpeed: blocks of the retry buffer, 0 for none */
+	uint8_t retry_at; /* and the first of them */
+};
+
+struct udc_fx20_config {
+	MXS40USBHSDEV_Type *base;
+	struct udc_ep_config *ep_in;
+	struct udc_ep_config *ep_out;
+	void (*irq_config)(void);
+	k_thread_stack_t *stack;
+	size_t stack_size;
+};
+
+struct udc_fx20_data {
+	cy_stc_usb_cal_ctxt_t cal;
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+	cy_stc_usbss_cal_ctxt_t ss;
+	cy_stc_hbdma_context_t hbdma;
+	uint64_t retry_used; /* blocks of the retry buffer in use */
+	bool en_64k;         /* how the DMA counts in its descriptors */
+	bool ss_connected;   /* the SuperSpeed terminations are on */
+#endif
+	struct fx20_ep ep[2][NUM_EPS];
+	struct k_thread thread;
+	struct k_msgq msgq;
+	char __aligned(4) msgq_buf[64 * sizeof(struct fx20_msg)];
+	struct k_sem addr_sem;
+	uint16_t ctrl_len; /* wLength of the current SETUP */
+	bool hs_connected; /* the USB 2.0 pull-up is on */
+	bool speed_hs;
+	bool speed_ss;      /* the SuperSpeed link is the one in use */
+	bool reset_pending; /* bus reset not yet told to the stack */
+	bool addr_pending;  /* status stage of SET_ADDRESS not yet seen */
+};
+
+static inline struct fx20_ep *fx20_ep_state(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	return &data->ep[USB_EP_DIR_IS_IN(addr) ? DIR_IN : DIR_OUT][USB_EP_GET_IDX(addr)];
+}
+
+/* In udc_infineon_fx20.c */
+
+/* Called by both controller layers from their interrupt handlers */
+bool fx20_cal_msg(void *ctx, void *arg);
+void fx20_handle_setup(const struct device *dev, const uint32_t dat[2]);
+void fx20_post_msg(struct udc_fx20_data *data, const struct fx20_msg *msg);
+/* Take the queued transfer off an endpoint and report it */
+void fx20_ep_complete(const struct device *dev, struct udc_ep_config *const cfg);
+void fx20_hs_connect(const struct device *dev);
+void fx20_hs_disconnect(const struct device *dev);
+
+/* In udc_infineon_fx20_ss.c */
+
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+
+int fx20_ss_init(const struct device *dev);
+void fx20_ss_connect(const struct device *dev);
+void fx20_ss_disconnect(const struct device *dev);
+/* A message the Hi-Speed half does not know */
+void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg);
+/* The data stage of a control transfer, its buffer queued on the endpoint */
+void fx20_ss_ep0_start(const struct device *dev, const uint8_t addr);
+void fx20_ss_ep0_ack(const struct device *dev);
+void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg);
+void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr);
+int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg);
+int fx20_ss_ep_disable(const struct device *dev, struct udc_ep_config *const cfg);
+int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, const bool halt);
+uint8_t fx20_ss_address(const struct device *dev);
+
+#else /* never called: speed_ss stays false */
+
+static inline int fx20_ss_init(const struct device *dev)
+{
+	return 0;
+}
+
+static inline void fx20_ss_connect(const struct device *dev)
+{
+}
+
+static inline void fx20_ss_disconnect(const struct device *dev)
+{
+}
+
+static inline void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
+{
+}
+
+static inline void fx20_ss_ep0_start(const struct device *dev, const uint8_t addr)
+{
+}
+
+static inline void fx20_ss_ep0_ack(const struct device *dev)
+{
+}
+
+static inline void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
+{
+}
+
+static inline void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
+{
+}
+
+static inline int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	return 0;
+}
+
+static inline int fx20_ss_ep_disable(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	return 0;
+}
+
+static inline int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg,
+				  const bool halt)
+{
+	return 0;
+}
+
+static inline uint8_t fx20_ss_address(const struct device *dev)
+{
+	return 0U;
+}
+
+#endif /* CONFIG_UDC_INFINEON_FX20_SUPERSPEED */
+
+#endif /* ZEPHYR_DRIVERS_USB_UDC_UDC_INFINEON_FX20_H_ */

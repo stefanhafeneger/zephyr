@@ -23,7 +23,7 @@
  * tied to it.
  */
 #ifndef KIT_FX20_J3_CONSOLE
-zephyr_udc0: &usbhs {
+zephyr_udc0: &usbss {
 	status = "okay";
 };
 #endif

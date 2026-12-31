@@ -46,4 +46,9 @@ if(CONFIG_UDC_INFINEON_FX20)
     ${usbfxstack_dir}/fx_usb_common/cy_usbhs_cal_drv.c
     ${usbfxstack_dir}/fx_utils/cy_usbhs_dw_wrapper.c
   )
+  zephyr_library_sources_ifdef(CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+    udc_infineon_fx20_ss.c
+    ${usbfxstack_dir}/fx_usb_common/cy_usbss_cal_drv.c
+    ${usbfxstack_dir}/hb_dma/cy_hbdma.c
+  )
 endif()

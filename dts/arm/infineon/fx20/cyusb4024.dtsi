@@ -24,6 +24,15 @@
 		reg = <0x08000000 0x1f780>;
 	};
 
+	/*
+	 * The buffer RAM of the SuperSpeed and sensor interface ports, which
+	 * their DMA works from. It needs that block to be on.
+	 */
+	hbw_sram: memory@1c000000 {
+		compatible = "mmio-sram";
+		reg = <0x1c000000 DT_SIZE_M(1)>;
+	};
+
 	soc {
 		flash0: flash@10000000 {
 			compatible = "soc-nv-flash";
@@ -32,16 +41,22 @@
 			erase-block-size = <512>;
 		};
 
-		/* The SuperSpeed USB port; only USB 2.0 has a driver so far */
-		usbhs: usb@40430000 {
+		/* The SuperSpeed USB port */
+		usbss: usb@40430000 {
 			compatible = "infineon,fx20-udc";
 			reg = <0x40430000 0x10000>;
-			/* The controller, DW0 channels 0-7 (OUT), DW1 channels 0-7 (IN) */
+			/*
+			 * The USB 2.0 controller, DW0 channels 0-7 (OUT), DW1 channels
+			 * 0-7 (IN), then SuperSpeed's: controller, wakeup, DMA from
+			 * the host, DMA to the host, and TCPWM counter 1.
+			 */
 			interrupts = <129 4>,
 				     <58 3>, <59 3>, <60 3>, <61 3>, <62 3>, <63 3>, <64 3>, <65 3>,
-				     <82 3>, <83 3>, <84 3>, <85 3>, <86 3>, <87 3>, <88 3>, <89 3>;
+				     <82 3>, <83 3>, <84 3>, <85 3>, <86 3>, <87 3>, <88 3>, <89 3>,
+				     <139 4>, <35 4>, <138 3>, <137 3>, <116 6>;
 			num-bidir-endpoints = <8>;
-			maximum-speed = "high-speed";
+			memory-region = <&hbw_sram>;
+			maximum-speed = "super-speed";
 			status = "disabled";
 		};
 

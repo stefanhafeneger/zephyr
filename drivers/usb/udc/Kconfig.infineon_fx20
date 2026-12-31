@@ -6,15 +6,31 @@ config UDC_INFINEON_FX20
 	default y
 	depends on DT_HAS_INFINEON_FX20_UDC_ENABLED
 	select USE_INFINEON_DMA
-	select UDC_DRIVER_HAS_HIGH_SPEED_SUPPORT
+	select UDC_DRIVER_HAS_SUPER_SPEED_SUPPORT
 	help
-	  Driver for the SuperSpeed port of the EZ-USB FX20, at Hi-Speed and
-	  full speed. It needs Infineon's USBFXStack.
+	  Driver for the SuperSpeed port of the EZ-USB FX20: SuperSpeed (5 Gbps)
+	  with USBD_MAX_SPEED_SUPER, else Hi-Speed and full speed. It needs
+	  Infineon's USBFXStack.
 
 if UDC_INFINEON_FX20
 
+config UDC_INFINEON_FX20_SUPERSPEED
+	def_bool USBD_MAX_SPEED_SUPER
+	select USE_INFINEON_TIMER
+
+config UDC_INFINEON_FX20_SS_BUFFER_SIZE
+	int "SuperSpeed buffer size per endpoint direction"
+	depends on UDC_INFINEON_FX20_SUPERSPEED
+	range 1024 32768
+	default 16384
+	help
+	  One DMA transfer at SuperSpeed goes through a buffer of this size in
+	  the chip's buffer RAM, of which there are two per endpoint. A multiple
+	  of 1024.
+
 config UDC_INFINEON_FX20_STACK_SIZE
 	int "Driver thread stack size"
+	default 4096 if UDC_INFINEON_FX20_SUPERSPEED
 	default 2048
 
 config UDC_INFINEON_FX20_THREAD_PRIORITY

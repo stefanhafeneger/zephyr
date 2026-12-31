@@ -67,6 +67,34 @@ static void eco_init(void)
 }
 #endif
 
+#if defined(CONFIG_UDC_INFINEON_FX20_SUPERSPEED)
+/*
+ * Turn on the block that holds the SuperSpeed controller and the buffer RAM.
+ * Its DMA starts from CLK_HF4; the USB driver raises that clock when a link is
+ * up.
+ */
+static void usbss_init(void)
+{
+	cy_en_sysclk_status_t status;
+
+	status = Cy_SysClk_ClkHfSetSource(4U, CY_SYSCLK_CLKHF_IN_CLKPATH1);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfSetDivider(4U, CY_SYSCLK_CLKHF_NO_DIVIDE);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfEnable(4U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	ARG_UNUSED(status);
+
+	/* One stall cycle between the CPU's accesses to the buffer RAM */
+	MAIN_REG->CTRL = MAIN_REG_CTRL_IP_ENABLED_Msk |
+			 (1UL << MAIN_REG_CTRL_NUM_FAST_AHB_STALL_CYCLES_Pos) |
+			 MAIN_REG_CTRL_STALL_FAST_AHB_WRITE_Msk |
+			 (1UL << MAIN_REG_CTRL_NUM_SLOW_AHB_STALL_CYCLES_Pos) |
+			 MAIN_REG_CTRL_STALL_SLOW_AHB_WRITE_Msk |
+			 (3UL << MAIN_REG_CTRL_DMA_SRC_SEL_Pos); /* CLK_HF4 */
+}
+#endif
+
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 /* The full-speed USB block: 48 MHz on CLK_HF2, and 100 kHz to time bus resets */
 static void usbfs_clock_init(void)
@@ -119,6 +147,9 @@ void soc_early_init_hook(void)
 	SystemCoreClockUpdate();
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
 	eco_init();
+#endif
+#if defined(CONFIG_UDC_INFINEON_FX20_SUPERSPEED)
+	usbss_init();
 #endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 	usbfs_clock_init();

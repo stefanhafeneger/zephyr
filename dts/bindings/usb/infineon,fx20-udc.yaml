@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 description: |
-  USB device controller of the SuperSpeed port of the Infineon EZ-USB FX20.
-  Only its USB 2.0 half is used so far.
+  USB device controller of the SuperSpeed port of the Infineon EZ-USB FX20,
+  SuperSpeed (5 Gbps), Hi-Speed and full speed.
 
 compatible: "infineon,fx20-udc"
 
@@ -16,6 +16,11 @@ properties:
   interrupts:
     required: true
     description: |
-      The controller's interrupt, then one per DataWire channel: DW0's channels
-      for the OUT endpoints, then DW1's for the IN endpoints, num-bidir-endpoints
-      of each.
+      The USB 2.0 controller's interrupt, then one per DataWire channel: DW0's
+      channels for the OUT endpoints, then DW1's for the IN endpoints,
+      num-bidir-endpoints of each. Then SuperSpeed's: the controller, its
+      wakeup, the DMA from the host, the DMA to the host and its timer.
+  memory-region:
+    type: phandle
+    required: true
+    description: The buffer RAM the SuperSpeed DMA works from
