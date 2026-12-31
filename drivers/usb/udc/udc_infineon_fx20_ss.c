@@ -10,9 +10,10 @@
  * controller and reports link events and SETUP packets as messages. The
  * high-bandwidth DMA moves data between the controller's sockets, one per
  * endpoint direction, and the chip's buffer RAM, where USBFXStack keeps all
- * DMA memory; the CPU copies between that and the stack's buffers. The order of
- * the steps follows USBFXStack's own device stack (cy_usb_usbd), which is not
- * used here.
+ * DMA memory. A stack buffer that lies there is used as it is, for more than
+ * one packet; the CPU copies others through the driver's own buffers there,
+ * which limits the speed to a small part of the link's. The order of the steps
+ * follows USBFXStack's own device stack (cy_usb_usbd), which is not used here.
  *
  * The link's PLL only locks once the Hi-Speed PHY is powered, so the Hi-Speed
  * half has to be initialised first.
@@ -49,6 +50,10 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 /* As USBFXStack waits between disabling a socket and setting it up again */
 #define SOCKET_IDLE_US 50U
 
+/* What one descriptor moves in the stack's buffer: whole packets, below 64 KB */
+#define DIRECT_MAX   0xFC00U
+#define DIRECT_ALIGN 16U
+
 /* The IN endpoints' retry buffer: 16 KB in blocks of one packet's 256 words */
 #define RETRY_BLOCKS 64U
 
@@ -62,7 +67,7 @@ struct ss_memory {
 	uint8_t buf[2][NUM_EPS][BUF_SIZE];
 };
 
-BUILD_ASSERT(DT_REG_ADDR(HBW_NODE) == CY_HBW_SRAM_BASE_ADDR);
+BUILD_ASSERT(HBW_BASE == CY_HBW_SRAM_BASE_ADDR);
 BUILD_ASSERT(sizeof(struct ss_memory) <= DT_REG_SIZE(HBW_NODE));
 BUILD_ASSERT(1U + 2U * NUM_EPS <= DSCR_COUNT);
 
@@ -98,8 +103,31 @@ static uint8_t *buffer_of(const uint8_t addr)
 	return SS_MEM->buf[USB_EP_DIR_IS_IN(addr) ? DIR_IN : DIR_OUT][USB_EP_GET_IDX(addr)];
 }
 
-/* Run one transfer: send len bytes, or receive up to len, short packets ending it */
-static void dma_start(const struct device *dev, const uint8_t addr, const uint32_t len)
+static bool dma_reaches(const void *const ptr)
+{
+	return fx20_in_buffer_ram(ptr) && IS_ALIGNED(ptr, DIRECT_ALIGN);
+}
+
+/* By words: the memcpy of a size optimized build moves bytes, far too slow here */
+static void copy(void *const dst, const void *const src, size_t len)
+{
+	uint8_t *to = dst;
+	const uint8_t *from = src;
+
+	for (; len >= 4U; len -= 4U, to += 4, from += 4) {
+		UNALIGNED_PUT(UNALIGNED_GET((const uint32_t *)from), (uint32_t *)to);
+	}
+	for (; len > 0U; len--) {
+		*to++ = *from++;
+	}
+}
+
+/*
+ * Run one transfer: send len bytes of the buffer, or receive up to len into it,
+ * short packets ending it.
+ */
+static void dma_start(const struct device *dev, const uint8_t addr, uint8_t *const buffer,
+		      const uint32_t len)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 	const cy_hbdma_socket_id_t sock = socket_of(addr);
@@ -113,7 +141,7 @@ static void dma_start(const struct device *dev, const uint8_t addr, const uint32
 			  LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_UNIT_Msk,
 	};
 	cy_stc_hbdma_desc_t dscr = {
-		.pBuffer = buffer_of(addr),
+		.pBuffer = buffer,
 		.size = CY_HBDMA_DSCR_SET_SIZE_BY_COUNT(data->en_64k, 0U, len),
 	};
 
@@ -196,13 +224,14 @@ void fx20_ss_ep0_start(const struct device *dev, const uint8_t addr)
 
 	if (USB_EP_DIR_IS_IN(addr)) {
 		ep->len = MIN(buf->len, BUF_SIZE);
-		memcpy(buffer_of(addr), buf->data, ep->len);
+		copy(buffer_of(addr), buf->data, ep->len);
 	} else {
 		ep->len = MIN(MIN(net_buf_tailroom(buf), data->ctrl_len - buf->len), BUF_SIZE);
 	}
 
+	ep->direct = false;
 	udc_ep_set_busy(cfg, true);
-	dma_start(dev, addr, ep->len);
+	dma_start(dev, addr, buffer_of(addr), ep->len);
 }
 
 /* Data endpoints */
@@ -211,6 +240,7 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
 	struct net_buf *buf;
+	uint8_t *at;
 
 	if (udc_ep_is_busy(cfg) || cfg->stat.halted) {
 		return;
@@ -222,20 +252,28 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 	}
 
 	if (USB_EP_DIR_IS_IN(cfg->addr)) {
+		ep->direct = buf->len > 0U && dma_reaches(buf->data);
 		/* A multiple of the packet size, unless it is the end */
-		ep->len = MIN(buf->len, BUF_SIZE);
-		memcpy(buffer_of(cfg->addr), buf->data, ep->len);
+		ep->len = MIN(buf->len, ep->direct ? DIRECT_MAX : BUF_SIZE);
+		at = ep->direct ? buf->data : buffer_of(cfg->addr);
+		if (!ep->direct) {
+			copy(at, buf->data, ep->len);
+		}
 		if (ep->len == 0U) {
 			udc_ep_buf_clear_zlp(buf);
 		}
 	} else {
-		const uint32_t room = MIN(net_buf_tailroom(buf), BUF_SIZE);
+		const uint32_t room = net_buf_tailroom(buf);
 
-		ep->len = MAX(ROUND_DOWN(room, cfg->mps), cfg->mps);
+		/* Only with room for a whole packet: the DMA may fill what it is given */
+		ep->direct = room >= cfg->mps && dma_reaches(net_buf_tail(buf));
+		ep->len = MIN(room, ep->direct ? DIRECT_MAX : BUF_SIZE);
+		ep->len = MAX(ROUND_DOWN(ep->len, cfg->mps), cfg->mps);
+		at = ep->direct ? net_buf_tail(buf) : buffer_of(cfg->addr);
 	}
 
 	udc_ep_set_busy(cfg, true);
-	dma_start(dev, cfg->addr, ep->len);
+	dma_start(dev, cfg->addr, at, ep->len);
 }
 
 static void ep_done(const struct device *dev, const uint8_t addr)
@@ -258,7 +296,8 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		} else if (ep->len > 0U && udc_ep_buf_has_zlp(buf)) {
 			udc_ep_buf_clear_zlp(buf);
 			ep->len = 0U;
-			dma_start(dev, addr, 0U);
+			ep->direct = false;
+			dma_start(dev, addr, buffer_of(addr), 0U);
 			return;
 		}
 	} else {
@@ -268,7 +307,11 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		if (fits != size) {
 			LOG_ERR("Buffer of ep 0x%02x too small for %u bytes", addr, size);
 		}
-		net_buf_add_mem(buf, buffer_of(addr), fits);
+		if (ep->direct) {
+			net_buf_add(buf, fits);
+		} else {
+			copy(net_buf_add(buf, fits), buffer_of(addr), fits);
+		}
 		/* Full: go on, if the buffer and the transfer have room */
 		if (size == ep->len) {
 			more = control ? buf->len < data->ctrl_len && net_buf_tailroom(buf) > 0U
@@ -304,6 +347,11 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_of(addr));
 	fx20_ep_state(dev, addr)->seq++;
 	irq_unlock(key);
+
+	/* The stack's buffer goes back to its owner: let the DMA come to rest */
+	if (fx20_ep_state(dev, addr)->direct && udc_ep_is_busy(cfg)) {
+		k_busy_wait(SOCKET_IDLE_US);
+	}
 
 	/* Drop what the endpoint memory already took, keeping the sequence number */
 	if (idx != 0U && USB_EP_DIR_IS_IN(addr) && udc_ep_is_busy(cfg)) {

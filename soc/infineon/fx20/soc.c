@@ -67,7 +67,7 @@ static void eco_init(void)
 }
 #endif
 
-#if defined(CONFIG_UDC_INFINEON_FX20_SUPERSPEED)
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
 /*
  * Turn on the block that holds the SuperSpeed controller and the buffer RAM.
  * Its DMA starts from CLK_HF4; the USB driver raises that clock when a link is
@@ -148,7 +148,7 @@ void soc_early_init_hook(void)
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
 	eco_init();
 #endif
-#if defined(CONFIG_UDC_INFINEON_FX20_SUPERSPEED)
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
 	usbss_init();
 #endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)

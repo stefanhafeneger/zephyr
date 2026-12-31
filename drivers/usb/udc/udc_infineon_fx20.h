@@ -45,6 +45,7 @@ struct fx20_msg {
 struct fx20_ep {
 	cy_stc_app_endp_dma_set_t dma;
 	uint32_t len; /* bytes of the running transfer */
+	bool direct;  /* SuperSpeed: the DMA works in the stack's buffer */
 	bool pending; /* a short or zero length OUT packet waits for a transfer */
 	uint16_t pending_size;
 	uint8_t seq;      /* counts aborts, to drop late DMA interrupts */
@@ -91,6 +92,23 @@ static inline struct fx20_ep *fx20_ep_state(const struct device *dev, const uint
 	struct udc_fx20_data *data = udc_get_private(dev);
 
 	return &data->ep[USB_EP_DIR_IS_IN(addr) ? DIR_IN : DIR_OUT][USB_EP_GET_IDX(addr)];
+}
+
+/* The chip's buffer RAM: the driver's part and the apps' */
+#define HBW_BASE DT_REG_ADDR(DT_INST_PHANDLE(0, memory_region))
+#define HBW_SIZE MB(1)
+
+static inline bool fx20_in_buffer_ram(const void *const ptr)
+{
+	return (uintptr_t)ptr - HBW_BASE < HBW_SIZE;
+}
+
+/* The Cortex-M4 reads the buffer RAM through a cache, which a DMA's writes pass by */
+static inline void fx20_evict_read_cache(void)
+{
+	MAIN_REG->CTRL |= MAIN_REG_CTRL_EVICT_FAST_AHB_RD_CACHE_Msk;
+	while ((MAIN_REG->CTRL & MAIN_REG_CTRL_EVICT_FAST_AHB_RD_CACHE_Msk) != 0U) {
+	}
 }
 
 /* In udc_infineon_fx20.c */

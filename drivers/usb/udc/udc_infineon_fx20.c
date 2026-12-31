@@ -156,6 +156,9 @@ void fx20_ep_complete(const struct device *dev, struct udc_ep_config *const cfg)
 
 	udc_ep_set_busy(cfg, false);
 	if (buf != NULL) {
+		if (USB_EP_DIR_IS_OUT(cfg->addr) && fx20_in_buffer_ram(buf->data)) {
+			fx20_evict_read_cache();
+		}
 		udc_submit_ep_event(dev, buf, 0);
 	}
 }

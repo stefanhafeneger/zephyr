@@ -25,12 +25,26 @@
 	};
 
 	/*
-	 * The buffer RAM of the SuperSpeed and sensor interface ports, which
-	 * their DMA works from. It needs that block to be on.
+	 * The 1 MB of buffer RAM of the SuperSpeed and sensor interface ports,
+	 * which their DMA works from. It needs that block to be on. The first
+	 * part is the USB driver's.
 	 */
 	hbw_sram: memory@1c000000 {
 		compatible = "mmio-sram";
-		reg = <0x1c000000 DT_SIZE_M(1)>;
+		reg = <0x1c000000 DT_SIZE_K(516)>;
+	};
+
+	/*
+	 * The rest is for apps. USB transfers from and to buffers here, aligned
+	 * to 16 bytes, are not copied:
+	 *
+	 *   static uint8_t buf[N] __aligned(16)
+	 *   Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_NODELABEL(hbw_app_sram)));
+	 */
+	hbw_app_sram: memory@1c081000 {
+		compatible = "zephyr,memory-region", "mmio-sram";
+		reg = <0x1c081000 DT_SIZE_K(508)>;
+		zephyr,memory-region = "HBW_SRAM";
 	};
 
 	soc {
