@@ -322,8 +322,9 @@ static inline uint32_t ifx_uart_divider(uint32_t freq, uint32_t baud, uint32_t o
 
 static inline uint32_t ifx_uart_mem_width(uint32_t data_width)
 {
-#if defined(CONFIG_UART_INFINEON_PDL_BYTE_WIDTH_ONLY)
-	/* SCB v2 (M0S8) has no MEM_WIDTH field, byte-width only */
+#if defined(CONFIG_UART_INFINEON_PDL_BYTE_WIDTH_ONLY) ||                                          \
+	(defined(CY_IP_MXSCB_VERSION) && (CY_IP_MXSCB_VERSION < 2))
+	/* SCB v1 (MXSCB) and v2 (M0S8) have no MEM_WIDTH field */
 	ARG_UNUSED(data_width);
 	return 0U;
 #elif defined(CONFIG_SOC_FAMILY_INFINEON_PSOC4)
@@ -952,10 +953,10 @@ static const cy_stc_scb_uart_config_t _uart_default_config = {
 	.breakWidth = 11UL,
 	.dropOnFrameError = false,
 	.dropOnParityError = false,
-#if !defined(CONFIG_SOC_FAMILY_INFINEON_PSOC4)
-	.breaklevel = false,
-#else
+#if defined(CONFIG_SOC_FAMILY_INFINEON_PSOC4)
 	.breakLevel = false,
+#elif !defined(CY_IP_MXSCB_VERSION) || (CY_IP_MXSCB_VERSION >= 2)
+	.breaklevel = false,
 #endif
 	.receiverAddress = 0x0UL,
 	.receiverAddressMask = 0x0UL,
