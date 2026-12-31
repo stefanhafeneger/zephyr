@@ -6,6 +6,8 @@
 /dts-v1/;
 
 #include <infineon/fx20/cyusb4024.dtsi>
+#include <zephyr/dt-bindings/i2c/i2c.h>
+#include <zephyr/dt-bindings/input/input-event-codes.h>
 
 / {
 	model = "EZ-USB FX20 Development Kit (KIT_FX20_FMC_001)";
@@ -15,6 +17,75 @@
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
 	};
+
+	aliases {
+		led0 = &user_led;
+		sw0 = &pmode_button;
+		watchdog0 = &watchdog0;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		/* LED1; in Infineon's FPGA examples the same pin resets the FPGA */
+		user_led: led_0 {
+			gpios = <&gpio_prt11 5 GPIO_ACTIVE_LOW>;
+			label = "LED1";
+		};
+	};
+
+	buttons {
+		compatible = "gpio-keys";
+
+		/* SW2; held during reset it makes the chip boot from USB */
+		pmode_button: button_0 {
+			gpios = <&gpio_prt13 0 GPIO_ACTIVE_HIGH>;
+			label = "SW2 (PMODE)";
+			zephyr,code = <INPUT_KEY_0>;
+		};
+	};
+
+	/* Dividers of the peripheral clock; the serial drivers set their values */
+	i2c0_clk: i2c0-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <0>; /* 8-bit */
+		channel = <0>;
+	};
+
+	/* 16 bits, for the low baud rates; the USB ports have numbers 1 and 2 */
+	uart1_clk: uart1-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <1>; /* 16-bit */
+		channel = <0>;
+	};
+
+	i2c2_clk: i2c2-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <0>; /* 8-bit */
+		channel = <2>;
+	};
+
+	i2c3_clk: i2c3-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <0>; /* 8-bit */
+		channel = <3>;
+	};
+};
+
+&gpio_prt11 {
+	status = "okay";
+};
+
+&gpio_prt13 {
+	status = "okay";
+};
+
+&watchdog0 {
+	status = "okay";
 };
 
 /*
@@ -27,3 +98,90 @@ zephyr_udc0: &usbss {
 	status = "okay";
 };
 #endif
+
+&p10_1_scb0_i2c_sda {
+	drive-open-drain;
+	input-enable;
+};
+
+&p10_0_scb0_i2c_scl {
+	drive-open-drain;
+	input-enable;
+};
+
+&scb0 {
+	status = "okay";
+};
+
+i2c0: &scb0_i2c {
+	pinctrl-0 = <&p10_1_scb0_i2c_sda &p10_0_scb0_i2c_scl>;
+	pinctrl-names = "default";
+	clocks = <&i2c0_clk>;
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+};
+
+&p0_0_scb2_i2c_sda {
+	drive-open-drain;
+	input-enable;
+};
+
+&p0_1_scb2_i2c_scl {
+	drive-open-drain;
+	input-enable;
+};
+
+&scb2 {
+	status = "okay";
+};
+
+i2c2: &scb2_i2c {
+	pinctrl-0 = <&p0_0_scb2_i2c_sda &p0_1_scb2_i2c_scl>;
+	pinctrl-names = "default";
+	clocks = <&i2c2_clk>;
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+};
+
+&p8_6_scb3_i2c_sda {
+	drive-open-drain;
+	input-enable;
+};
+
+&p8_7_scb3_i2c_scl {
+	drive-open-drain;
+	input-enable;
+};
+
+&scb3 {
+	status = "okay";
+};
+
+i2c3: &scb3_i2c {
+	pinctrl-0 = <&p8_6_scb3_i2c_sda &p8_7_scb3_i2c_scl>;
+	pinctrl-names = "default";
+	clocks = <&i2c3_clk>;
+	clock-frequency = <I2C_BITRATE_STANDARD>;
+	status = "okay";
+};
+
+/* The UART pins of the headers; the console is on the debug probe, not here */
+&p8_1_scb1_uart_tx {
+	drive-push-pull;
+};
+
+&p8_0_scb1_uart_rx {
+	input-enable;
+};
+
+&scb1 {
+	status = "okay";
+};
+
+uart1: &scb1_uart {
+	pinctrl-0 = <&p8_1_scb1_uart_tx &p8_0_scb1_uart_rx>;
+	pinctrl-names = "default";
+	clocks = <&uart1_clk>;
+	current-speed = <115200>;
+	status = "okay";
+};

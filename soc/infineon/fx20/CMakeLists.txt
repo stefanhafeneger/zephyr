@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Infineon EZ-USB FX20
 
-zephyr_include_directories(.)
+# The pins are those of PSoC 6, so its pinctrl_soc.h serves
+zephyr_include_directories(. ../cat1a/common ../common/include)
+# Infineon's Zephyr drivers tell the chip families apart by this
+zephyr_compile_definitions(COMPONENT_CAT1A)
 zephyr_sources(soc.c m0p_start.S)
 
 # The Cortex-M0+ boots first: its code goes at the start of flash.

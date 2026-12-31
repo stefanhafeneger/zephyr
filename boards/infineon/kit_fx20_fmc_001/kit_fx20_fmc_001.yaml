@@ -8,7 +8,12 @@ arch: arm
 toolchain:
   - zephyr
 supported:
+  - gpio
+  - hwinfo
+  - i2c
+  - uart
   - usbd
+  - watchdog
 ram: 125
 flash: 512
 vendor: infineon

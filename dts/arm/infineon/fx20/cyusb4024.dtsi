@@ -5,6 +5,9 @@
 
 #include <arm/armv7-m.dtsi>
 #include <mem.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+#include "cyusb4024-pinctrl.dtsi"
 
 / {
 	cpus {
@@ -53,6 +56,328 @@
 			reg = <0x10000000 DT_SIZE_K(512)>;
 			write-block-size = <512>;
 			erase-block-size = <512>;
+		};
+
+		watchdog0: watchdog@40260180 {
+			compatible = "infineon,watchdog";
+			reg = <0x40260180 0xc>;
+			interrupts = <18 6>;
+			status = "disabled";
+		};
+
+		pinctrl: pinctrl@40300000 {
+			compatible = "infineon,pinctrl";
+			reg = <0x40300000 0x20000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			hsiom: hsiom@40300000 {
+				compatible = "infineon,hsiom";
+				reg = <0x40300000 0x4000>;
+				status = "disabled";
+			};
+
+			gpio_prt0: gpio@40310000 {
+				compatible = "infineon,gpio";
+				reg = <0x40310000 0x80>;
+				interrupts = <0 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt1: gpio@40310080 {
+				compatible = "infineon,gpio";
+				reg = <0x40310080 0x80>;
+				interrupts = <1 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt4: gpio@40310200 {
+				compatible = "infineon,gpio";
+				reg = <0x40310200 0x80>;
+				interrupts = <2 6>;
+				gpio-controller;
+				ngpios = <5>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt5: gpio@40310280 {
+				compatible = "infineon,gpio";
+				reg = <0x40310280 0x80>;
+				interrupts = <3 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt6: gpio@40310300 {
+				compatible = "infineon,gpio";
+				reg = <0x40310300 0x80>;
+				interrupts = <4 6>;
+				gpio-controller;
+				ngpios = <5>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt7: gpio@40310380 {
+				compatible = "infineon,gpio";
+				reg = <0x40310380 0x80>;
+				interrupts = <5 6>;
+				gpio-controller;
+				ngpios = <8>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt8: gpio@40310400 {
+				compatible = "infineon,gpio";
+				reg = <0x40310400 0x80>;
+				interrupts = <6 6>;
+				gpio-controller;
+				ngpios = <8>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt9: gpio@40310480 {
+				compatible = "infineon,gpio";
+				reg = <0x40310480 0x80>;
+				interrupts = <7 6>;
+				gpio-controller;
+				ngpios = <8>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt10: gpio@40310500 {
+				compatible = "infineon,gpio";
+				reg = <0x40310500 0x80>;
+				interrupts = <8 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt11: gpio@40310580 {
+				compatible = "infineon,gpio";
+				reg = <0x40310580 0x80>;
+				interrupts = <9 6>;
+				gpio-controller;
+				ngpios = <6>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt12: gpio@40310600 {
+				compatible = "infineon,gpio";
+				reg = <0x40310600 0x80>;
+				interrupts = <10 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+
+			gpio_prt13: gpio@40310680 {
+				compatible = "infineon,gpio";
+				reg = <0x40310680 0x80>;
+				interrupts = <11 6>;
+				gpio-controller;
+				ngpios = <2>;
+				#gpio-cells = <2>;
+				status = "disabled";
+			};
+		};
+
+		scb0: scb@40500000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40500000 0x10000>;
+			interrupts = <14 6>;
+			clk-dst = <0>;
+			status = "disabled";
+
+			scb0_uart: uart0 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb0_i2c: i2c0 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb1: scb@40510000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40510000 0x10000>;
+			interrupts = <46 6>;
+			clk-dst = <1>;
+			status = "disabled";
+
+			scb1_uart: uart1 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb1_i2c: i2c1 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb1_spi: spi1 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb2: scb@40520000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40520000 0x10000>;
+			interrupts = <47 6>;
+			clk-dst = <2>;
+			status = "disabled";
+
+			scb2_uart: uart2 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb2_i2c: i2c2 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb2_spi: spi2 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb3: scb@40530000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40530000 0x10000>;
+			interrupts = <48 6>;
+			clk-dst = <3>;
+			status = "disabled";
+
+			scb3_uart: uart3 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb3_i2c: i2c3 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb3_spi: spi3 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb4: scb@40540000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40540000 0x10000>;
+			interrupts = <49 6>;
+			clk-dst = <4>;
+			status = "disabled";
+
+			scb4_uart: uart4 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb4_i2c: i2c4 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb4_spi: spi4 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb5: scb@40550000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40550000 0x10000>;
+			interrupts = <50 6>;
+			clk-dst = <5>;
+			status = "disabled";
+
+			scb5_uart: uart5 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb5_i2c: i2c5 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb5_spi: spi5 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
+
+		scb6: scb@40560000 {
+			compatible = "infineon,mxscb-1.0", "infineon,scb";
+			reg = <0x40560000 0x10000>;
+			interrupts = <51 6>;
+			clk-dst = <6>;
+			status = "disabled";
+
+			scb6_uart: uart6 {
+				compatible = "infineon,scb-uart";
+				status = "disabled";
+			};
+
+			scb6_i2c: i2c6 {
+				compatible = "infineon,scb-i2c";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
+			scb6_spi: spi6 {
+				compatible = "infineon,scb-spi";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
 		};
 
 		/* The SuperSpeed USB port */
