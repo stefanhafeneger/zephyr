@@ -48,6 +48,8 @@ enum usb_bos_capability_types {
 	USB_BOS_CAPABILITY_SUPERSPEED_USB = 0x03,
 	/** Platform-specific capability (e.g., WebUSB, MS OS). */
 	USB_BOS_CAPABILITY_PLATFORM = 0x05,
+	/** SuperSpeedPlus USB device capability. */
+	USB_BOS_CAPABILITY_SUPERSPEED_PLUS = 0x0A,
 };
 
 /** SuperSpeed USB device capability descriptor (USB 3.2, 9.6.2.2) */
@@ -68,6 +70,29 @@ struct usb_bos_capability_superspeed_usb {
 	uint8_t bU1DevExitLat;
 	/** U2 device exit latency, in microseconds (at most 2047). */
 	uint16_t wU2DevExitLat;
+} __packed;
+
+/**
+ * SuperSpeedPlus USB device capability descriptor (USB 3.2, 9.6.2.5), with
+ * one symmetric sublink speed: an attribute to receive and one to transmit.
+ */
+struct usb_bos_capability_superspeed_plus {
+	/** Size of this descriptor in bytes (20). */
+	uint8_t bLength;
+	/** Descriptor type. Must be set to @c USB_DESC_DEVICE_CAPABILITY. */
+	uint8_t bDescriptorType;
+	/** Must be @ref USB_BOS_CAPABILITY_SUPERSPEED_PLUS. */
+	uint8_t bDevCapabilityType;
+	/** Reserved, zero. */
+	uint8_t bReserved;
+	/** Bits 4:0 attributes less one, bits 8:5 sublink speed IDs less one. */
+	uint32_t bmAttributes;
+	/** Lowest speed ID, and minimum receive (11:8) and transmit (15:12) lanes. */
+	uint16_t wFunctionalitySupport;
+	/** Reserved, zero. */
+	uint16_t wReserved;
+	/** Sublink speed attributes: receive, then transmit. */
+	uint32_t bmSublinkSpeedAttr[2];
 } __packed;
 
 /**

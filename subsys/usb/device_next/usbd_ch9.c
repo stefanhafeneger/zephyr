@@ -849,6 +849,33 @@ static const struct usb_bos_capability_superspeed_usb bos_cap_ss = {
 	.wU2DevExitLat = sys_cpu_to_le16(2047),
 };
 
+/*
+ * A SuperSpeedPlus device also names its lane speed: 10 Gb/s, the same both
+ * ways (speed ID 0, exponent Gb/s, link protocol SuperSpeedPlus). One lane
+ * each way is enough for all functionality.
+ */
+#define SSP_ATTR(type)                                                                             \
+	(FIELD_PREP(GENMASK(5, 4), 3) | FIELD_PREP(GENMASK(7, 6), (type)) |                        \
+	 FIELD_PREP(GENMASK(15, 14), 1) | FIELD_PREP(GENMASK(31, 16), 10))
+
+static const struct usb_bos_capability_superspeed_plus bos_cap_ssp = {
+	.bLength = sizeof(struct usb_bos_capability_superspeed_plus),
+	.bDescriptorType = USB_DESC_DEVICE_CAPABILITY,
+	.bDevCapabilityType = USB_BOS_CAPABILITY_SUPERSPEED_PLUS,
+	.bmAttributes = sys_cpu_to_le32(1),
+	.wFunctionalitySupport = sys_cpu_to_le16(0x1100),
+	.bmSublinkSpeedAttr =
+		{
+			sys_cpu_to_le32(SSP_ATTR(0)), /* symmetric, receive */
+			sys_cpu_to_le32(SSP_ATTR(2)), /* symmetric, transmit */
+		},
+};
+
+static bool caps_ssp(const struct usbd_context *const uds_ctx)
+{
+	return usbd_caps_speed(uds_ctx) == USBD_SPEED_SS && udc_caps(uds_ctx->dev).ssp;
+}
+
 static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 			       struct usb_bos_descriptor *const root)
 {
@@ -861,6 +888,11 @@ static void desc_fill_bos_root(struct usbd_context *const uds_ctx,
 
 	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
 		root->wTotalLength += bos_cap_ss.bLength;
+		root->bNumDeviceCaps++;
+	}
+
+	if (caps_ssp(uds_ctx)) {
+		root->wTotalLength += bos_cap_ssp.bLength;
 		root->bNumDeviceCaps++;
 	}
 
@@ -941,6 +973,11 @@ static struct net_buf *sreq_get_desc_bos(struct usbd_context *const uds_ctx)
 
 	if (usbd_caps_speed(uds_ctx) == USBD_SPEED_SS) {
 		net_buf_add_mem(buf, &bos_cap_ss, MIN(len, bos_cap_ss.bLength));
+		len -= MIN(len, bos_cap_ss.bLength);
+	}
+
+	if (caps_ssp(uds_ctx) && len > 0) {
+		net_buf_add_mem(buf, &bos_cap_ssp, MIN(len, bos_cap_ssp.bLength));
 	}
 
 	return buf;

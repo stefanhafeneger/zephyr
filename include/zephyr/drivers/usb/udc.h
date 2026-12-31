@@ -38,6 +38,8 @@ struct udc_device_caps {
 	uint32_t hs : 1;
 	/** USB SuperSpeed capable controller */
 	uint32_t ss : 1;
+	/** SuperSpeedPlus capable controller: 10 Gbit/s per lane */
+	uint32_t ssp : 1;
 	/** Controller supports USB remote wakeup */
 	uint32_t rwup : 1;
 	/**
