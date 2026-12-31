@@ -53,6 +53,7 @@ BUILD_ASSERT(UDC_BUF_ALIGN >= 4);
 #define MAX_XFER      0x10000U
 #define ADDR_TIMEOUT  K_MSEC(100)
 #define DMA_SETTLE_US 20U   /* the DataWire copies a packet in a few */
+#define DMA_WAIT_US   100U
 
 enum {
 	DIR_OUT,
@@ -70,7 +71,6 @@ struct fx20_msg {
 struct fx20_ep {
 	cy_stc_app_endp_dma_set_t dma;
 	uint32_t len;          /* bytes of the running transfer */
-	bool short_packet;     /* the DMA running now takes a short packet */
 	bool pending;          /* a short or zero length OUT packet waits for a transfer */
 	uint16_t pending_size;
 	uint8_t seq;           /* counts aborts, to drop late DMA interrupts */
@@ -180,7 +180,6 @@ static void ep_stop(const struct device *dev, const uint8_t addr)
 	Cy_USBHS_App_ResetEpDma(&ep->dma);
 	Cy_USBHS_App_ClearDmaInterrupt(&ep->dma);
 	ep->seq++;
-	ep->short_packet = false;
 	irq_unlock(key);
 
 	if (USB_EP_DIR_IS_IN(addr)) {
@@ -316,6 +315,34 @@ static int ep0_enqueue(const struct device *dev, struct udc_ep_config *const cfg
 static void ep_next(const struct device *dev, struct udc_ep_config *const cfg);
 
 /*
+ * Copy a short packet behind what a transfer has, and return the transfer's
+ * length. The DMA is waited for, not left to its interrupt: a SETUP packet that
+ * the host sent after this data must not reach the stack before it.
+ */
+static uint32_t ep_read_short(const struct device *dev, const unsigned int idx, const uint32_t size)
+{
+	struct fx20_ep *ep = ep_state(dev, idx);
+	DW_Type *dw = (DW_Type *)DW0_BASE;
+	/* Bytes received; queues a transfer for those of the short packet */
+	const uint32_t total = Cy_USBHS_App_ReadShortPacket(&ep->dma, size);
+
+	if (size == 0U) {
+		return total;
+	}
+
+	Cy_DMA_Channel_SetInterruptMask(dw, idx, 0U);
+	(void)Cy_TrigMux_SwTrigger(TRIG_IN_MUX_0_USBHSDEV_TR_OUT0 + idx, CY_TRIGGER_TWO_CYCLES);
+	if (!WAIT_FOR(Cy_DMA_Channel_GetInterruptStatus(dw, idx) != 0U, DMA_WAIT_US,
+		      k_busy_wait(1)) ||
+	    Cy_DMA_Channel_GetStatus(dw, idx) != CY_DMA_INTR_CAUSE_COMPLETION) {
+		LOG_ERR("DMA of a short packet failed on ep 0x%02x", idx);
+	}
+	Cy_DMA_Channel_ClearInterrupt(dw, idx);
+
+	return total;
+}
+
+/*
  * The controller takes up to two packets into its endpoint memory whether a
  * transfer is running or not. A full one then waits for the DMA by itself. A
  * short or zero length one needs the driver: it is remembered until a transfer
@@ -328,9 +355,8 @@ static void ep_out_pending(const struct device *dev, const unsigned int idx)
 	struct fx20_ep *ep = ep_state(dev, idx);
 	struct net_buf *buf = udc_buf_peek(cfg);
 	uint32_t size;
-	uint32_t total;
 
-	if (!ep->pending || ep->short_packet || buf == NULL || !udc_ep_is_busy(cfg)) {
+	if (!ep->pending || buf == NULL || !udc_ep_is_busy(cfg)) {
 		return;
 	}
 
@@ -346,21 +372,15 @@ static void ep_out_pending(const struct device *dev, const unsigned int idx)
 	if (size != ep->pending_size) {
 		LOG_ERR("Buffer of ep 0x%02x too small for a packet", idx);
 	}
-	/* Bytes received; queues a transfer for those of the short packet */
-	total = Cy_USBHS_App_ReadShortPacket(&ep->dma, size);
-	if (size != 0U) {
-		ep->len = total;
-		ep->short_packet = true;
-		(void)Cy_TrigMux_SwTrigger(TRIG_IN_MUX_0_USBHSDEV_TR_OUT0 + idx,
-					   CY_TRIGGER_TWO_CYCLES);
-	} else {
+	net_buf_add(buf, ep_read_short(dev, idx, size));
+	if (size == 0U) {
 		ep->seq++;
 		(void)Cy_USBHS_Cal_ClearZlpSlpIntrEnableMask(&data->cal, idx, CY_USB_ENDP_DIR_OUT,
 							     true);
-		net_buf_add(buf, total);
-		ep_complete(dev, cfg);
-		ep_next(dev, cfg);
 	}
+	/* A short packet ends a transfer, however much room is left */
+	ep_complete(dev, cfg);
+	ep_next(dev, cfg);
 }
 
 /* Start the next queued transfer, if the endpoint is free */
@@ -472,21 +492,6 @@ static void ep_out_short(const struct device *dev, const unsigned int idx, const
 	ep->pending = true;
 	ep->pending_size = size;
 	ep_out_pending(dev, idx);
-}
-
-/* A short packet's DMA ends a transfer, however much room is left */
-static void ep_out_short_done(const struct device *dev, const uint8_t addr)
-{
-	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
-	struct net_buf *buf = udc_buf_peek(cfg);
-
-	if (buf == NULL || !udc_ep_is_busy(cfg)) {
-		return;
-	}
-
-	net_buf_add(buf, ep_state(dev, addr)->len);
-	ep_complete(dev, cfg);
-	ep_next(dev, cfg);
 }
 
 /* Bus events */
@@ -615,9 +620,6 @@ static void handle_dma(const struct device *dev, const uint32_t dat[2])
 	LOG_DBG("DMA done on ep 0x%02x", addr);
 	if (idx == 0U) {
 		ep0_done(dev, addr);
-	} else if (dir == DIR_OUT && ep->short_packet) {
-		ep->short_packet = false;
-		ep_out_short_done(dev, addr);
 	} else {
 		ep_done(dev, addr);
 	}
