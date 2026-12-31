@@ -49,6 +49,7 @@ BUILD_ASSERT(UDC_BUF_ALIGN >= 4);
 #define ADDR_TIMEOUT  K_MSEC(100)
 #define DMA_SETTLE_US 20U   /* the DataWire copies a packet in a few */
 #define DMA_WAIT_US   100U
+#define CTRL_WAIT_US  100000U
 
 /* The controller layer logs its progress through this */
 void Cy_USBD_AddEvtToLog(cy_stc_usb_usbd_ctxt_t *pUsbdCtxt, uint32_t evtId)
@@ -175,6 +176,38 @@ static void ep0_in_start(const struct device *dev, struct net_buf *const buf)
 	}
 }
 
+/*
+ * Where a zero length packet ends a control read, it has to be asked for as soon
+ * as the last data is in the endpoint memory: a later request came after the
+ * host's next IN token, which had stalled, and the DMA's interrupt is that late.
+ * So wait for the DMA here. Called once the transfer is running and ACKed.
+ */
+static void ep0_in_zlp(const struct device *dev, struct net_buf *const buf)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, USB_CONTROL_EP_IN);
+	struct fx20_ep *ep = fx20_ep_state(dev, USB_CONTROL_EP_IN);
+	DW_Type *dw = (DW_Type *)DW1_BASE;
+
+	if (!udc_ep_buf_has_zlp(buf) || buf->len != ep->len) {
+		return; /* none, or not with this part of the data */
+	}
+
+	Cy_DMA_Channel_SetInterruptMask(dw, 0U, 0U);
+	ep->seq++; /* drops an interrupt that came before the mask */
+	if (!WAIT_FOR(Cy_DMA_Channel_GetInterruptStatus(dw, 0U) != 0U ||
+			      !Cy_DMA_Channel_IsEnabled(dw, 0U),
+		      CTRL_WAIT_US, k_busy_wait(1))) {
+		LOG_ERR("The host did not read ep0");
+		return; /* the next SETUP stops the transfer */
+	}
+	(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, 0U);
+	Cy_DMA_Channel_ClearInterrupt(dw, 0U);
+	udc_ep_buf_clear_zlp(buf);
+	net_buf_pull(buf, buf->len);
+	fx20_ep_complete(dev, cfg);
+}
+
 static void ep0_out_start(const struct device *dev, struct net_buf *const buf)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
@@ -190,7 +223,6 @@ static void ep0_out_start(const struct device *dev, struct net_buf *const buf)
 
 static void ep0_done(const struct device *dev, const uint8_t addr)
 {
-	struct udc_fx20_data *data = udc_get_private(dev);
 	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
 	struct fx20_ep *ep = fx20_ep_state(dev, addr);
 	struct net_buf *buf = udc_buf_peek(cfg);
@@ -203,11 +235,8 @@ static void ep0_done(const struct device *dev, const uint8_t addr)
 		net_buf_pull(buf, ep->len);
 		if (buf->len > 0U) {
 			ep0_in_start(dev, buf);
+			ep0_in_zlp(dev, buf);
 			return;
-		}
-		if (udc_ep_buf_has_zlp(buf)) {
-			udc_ep_buf_clear_zlp(buf);
-			(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, 0U);
 		}
 	} else {
 		net_buf_add(buf, ep->len);
@@ -265,6 +294,8 @@ static int ep0_enqueue(const struct device *dev, struct udc_ep_config *const cfg
 		ep0_ack(dev);
 		if (fx20_ep_state(dev, cfg->addr)->len == 0U) {
 			fx20_ep_complete(dev, cfg);
+		} else {
+			ep0_in_zlp(dev, buf);
 		}
 	} else {
 		ep0_out_start(dev, buf);
