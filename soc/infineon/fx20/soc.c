@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <zephyr/devicetree.h>
 #include <zephyr/init.h>
 #include <zephyr/sys/__assert.h>
 
@@ -13,6 +14,10 @@
 
 #define PLL_PATH 1U /* clock path 1 goes through PLL0 */
 #define PLL_HZ   CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC
+
+#define USB_PLL_PATH  2U /* clock path 2 goes through PLL1 */
+#define USB_CLK_HF    2U /* the root clock of the full-speed USB block */
+#define USB_RESET_DIV 2U /* 16-bit peripheral clock divider number */
 
 /* IMO (8 MHz) -> PLL0 -> CLK_HF0, the tree of Infineon's KIT_FX20_FMC_001 setup */
 static void clock_init(void)
@@ -46,6 +51,45 @@ static void clock_init(void)
 	ARG_UNUSED(status);
 }
 
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
+/* The full-speed USB block: 48 MHz on CLK_HF2, and 100 kHz to time bus resets */
+static void usbfs_clock_init(void)
+{
+	static const cy_stc_pll_config_t pll = {
+		.inputFreq = CY_SYSCLK_IMO_FREQ, /* the block trims it to the USB host */
+		.outputFreq = MHZ(48),
+		.lfMode = true,
+		.outputMode = CY_SYSCLK_FLLPLL_OUTPUT_AUTO,
+	};
+	cy_en_sysclk_status_t status;
+
+	status = Cy_SysClk_ClkPathSetSource(USB_PLL_PATH, CY_SYSCLK_CLKPATH_IN_IMO);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_PllConfigure(USB_PLL_PATH, &pll);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_PllEnable(USB_PLL_PATH, 10000U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+
+	status = Cy_SysClk_ClkHfSetSource(USB_CLK_HF, CY_SYSCLK_CLKHF_IN_CLKPATH2);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfSetDivider(USB_CLK_HF, CY_SYSCLK_CLKHF_NO_DIVIDE);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfEnable(USB_CLK_HF);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+
+	/* CLK_PERI (75 MHz) / 750 */
+	status = Cy_SysClk_PeriphSetDivider(CY_SYSCLK_DIV_16_BIT, USB_RESET_DIV, 749U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_PeriphEnableDivider(CY_SYSCLK_DIV_16_BIT, USB_RESET_DIV);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_PeriphAssignDivider(PCLK_USB_CLOCK_DEV_BRS, CY_SYSCLK_DIV_16_BIT,
+					       USB_RESET_DIV);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+
+	ARG_UNUSED(status);
+}
+#endif
+
 void soc_early_init_hook(void)
 {
 	Cy_PDL_Init(CY_DEVICE_CFG);
@@ -55,5 +99,8 @@ void soc_early_init_hook(void)
 	Cy_WDT_Disable();
 
 	clock_init();
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
+	usbfs_clock_init();
+#endif
 	SystemCoreClockUpdate();
 }

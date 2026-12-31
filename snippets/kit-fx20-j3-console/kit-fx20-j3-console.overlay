@@ -1,0 +1,23 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/*
+ * Zephyr's ready-made serial port uses the controller labelled zephyr_udc0.
+ * That label belongs to the SuperSpeed port once it has a driver.
+ */
+zephyr_udc0: &usbfs {
+	status = "okay";
+
+	j3_console_uart: j3_console_uart {
+		compatible = "zephyr,cdc-acm-uart";
+	};
+};
+
+/ {
+	chosen {
+		zephyr,console = &j3_console_uart;
+		zephyr,shell-uart = &j3_console_uart;
+	};
+};

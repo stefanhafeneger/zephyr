@@ -31,6 +31,16 @@
 			write-block-size = <512>;
 			erase-block-size = <512>;
 		};
+
+		/* The full-speed USB port, separate from the SuperSpeed one */
+		usbfs: usb@40420000 {
+			compatible = "infineon,usbfs";
+			reg = <0x40420000 0x10000>;
+			interrupts = <126 4>;
+			num-bidir-endpoints = <9>; /* control and data 1 to 8 */
+			maximum-speed = "full-speed";
+			status = "disabled";
+		};
 	};
 };
 

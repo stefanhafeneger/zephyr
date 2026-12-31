@@ -163,6 +163,11 @@ config USE_INFINEON_UART
 	  Enable Universal Asynchronous Receiver/Transmitter (UART) HAL module
 	  driver for Infineon devices
 
+config USE_INFINEON_USBFS
+	bool
+	help
+	  Enable the USB Full-Speed device driver of the peripheral driver library
+
 config USE_INFINEON_PWM
 	bool
 	help

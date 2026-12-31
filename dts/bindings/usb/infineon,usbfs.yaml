@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon full-speed USB device controller (MXUSBFS), as found in the EZ-USB
+  FX20 and the PSoC 6 family.
+
+compatible: "infineon,usbfs"
+
+include: usb-ep.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+    description: The block's high-level interrupt

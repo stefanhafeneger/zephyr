@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+config UDC_INFINEON_USBFS
+	bool "Infineon USBFS device controller driver"
+	default y
+	depends on DT_HAS_INFINEON_USBFS_ENABLED
+	select USE_INFINEON_USBFS
+	help
+	  Driver for Infineon's full-speed USB device block (MXUSBFS).
+
+if UDC_INFINEON_USBFS
+
+config UDC_INFINEON_USBFS_STACK_SIZE
+	int "Driver thread stack size"
+	default 1024
+
+config UDC_INFINEON_USBFS_THREAD_PRIORITY
+	int "Driver thread priority (cooperative)"
+	default 8
+
+endif # UDC_INFINEON_USBFS
