@@ -975,6 +975,24 @@ static int udc_fx20_host_wakeup(const struct device *dev)
 	return 0;
 }
 
+/* USB 2.0 electrical tests; SuperSpeed has Compliance Mode, which the link enters by itself */
+static int udc_fx20_test_mode(const struct device *dev, const uint8_t mode, const bool dryrun)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (data->speed_ss || mode < USB_SFS_TEST_MODE_J || mode > USB_SFS_TEST_MODE_PACKET) {
+		return -ENOTSUP;
+	}
+
+	/* The selectors and the library's values are the same */
+	if (!dryrun && Cy_USBHS_Cal_SetTestMode(&data->cal, (cy_en_usbhs_cal_test_mode_t)mode) !=
+			       CY_USB_CAL_STATUS_SUCCESS) {
+		return -EIO;
+	}
+
+	return 0;
+}
+
 static enum udc_bus_speed udc_fx20_device_speed(const struct device *dev)
 {
 	const struct udc_fx20_data *data = udc_get_private(dev);
@@ -1177,6 +1195,7 @@ static const struct udc_api udc_fx20_api = {
 	.shutdown = udc_fx20_shutdown,
 	.set_address = udc_fx20_set_address,
 	.host_wakeup = udc_fx20_host_wakeup,
+	.test_mode = udc_fx20_test_mode,
 	.ep_enable = udc_fx20_ep_enable,
 	.ep_disable = udc_fx20_ep_disable,
 	.ep_set_halt = udc_fx20_ep_set_halt,
