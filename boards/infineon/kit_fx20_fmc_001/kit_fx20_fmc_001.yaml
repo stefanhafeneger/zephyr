@@ -11,6 +11,7 @@ supported:
   - gpio
   - hwinfo
   - i2c
+  - spi
   - uart
   - usbd
   - watchdog

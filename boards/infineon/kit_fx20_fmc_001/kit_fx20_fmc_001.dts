@@ -74,6 +74,13 @@
 		div-type = <0>; /* 8-bit */
 		channel = <3>;
 	};
+
+	spi6_clk: spi6-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <1>; /* 16-bit */
+		channel = <3>;
+	};
 };
 
 &gpio_prt11 {
@@ -183,5 +190,34 @@ uart1: &scb1_uart {
 	pinctrl-names = "default";
 	clocks = <&uart1_clk>;
 	current-speed = <115200>;
+	status = "okay";
+};
+
+/* SPI on header J5: SCLK P9.0, MOSI P9.1, MISO P9.2, CS P9.3 */
+&p9_0_scb6_spi_m_clk {
+	drive-push-pull;
+};
+
+&p9_1_scb6_spi_m_mosi {
+	drive-push-pull;
+};
+
+&p9_2_scb6_spi_m_miso {
+	input-enable;
+};
+
+&p9_3_scb6_spi_m_select0 {
+	drive-push-pull;
+};
+
+&scb6 {
+	status = "okay";
+};
+
+spi6: &scb6_spi {
+	pinctrl-0 = <&p9_0_scb6_spi_m_clk &p9_1_scb6_spi_m_mosi &p9_2_scb6_spi_m_miso
+		     &p9_3_scb6_spi_m_select0>;
+	pinctrl-names = "default";
+	clocks = <&spi6_clk>;
 	status = "okay";
 };
