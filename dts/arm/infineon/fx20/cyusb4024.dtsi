@@ -62,11 +62,18 @@
 	};
 
 	soc {
-		flash0: flash@10000000 {
-			compatible = "soc-nv-flash";
-			reg = <0x10000000 DT_SIZE_K(512)>;
-			write-block-size = <512>;
-			erase-block-size = <512>;
+		flash_controller: flash-controller@40240000 {
+			compatible = "infineon,flash-controller";
+			reg = <0x40240000 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			flash0: flash@10000000 {
+				compatible = "soc-nv-flash";
+				reg = <0x10000000 DT_SIZE_K(512)>;
+				write-block-size = <512>;
+				erase-block-size = <512>;
+			};
 		};
 
 		watchdog0: watchdog@40260180 {

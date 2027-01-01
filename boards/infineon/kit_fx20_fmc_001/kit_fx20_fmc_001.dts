@@ -16,6 +16,7 @@
 	chosen {
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
+		zephyr,flash-controller = &flash_controller;
 		zephyr,entropy = &mxcrypto_trng;
 		zephyr,crypto = &mxcrypto_crypto;
 		zephyr,crypto-hash = &mxcrypto_crypto;
