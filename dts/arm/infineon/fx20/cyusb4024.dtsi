@@ -18,6 +18,20 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-m4f";
 			reg = <0>;
+			cpu-power-states = <&suspend>;
+		};
+
+		/*
+		 * System Deep Sleep. The system timer and USB stop in it, so the
+		 * SoC keeps it from the PM policy: pm_state_force() enters it.
+		 */
+		power-states {
+			suspend: suspend {
+				compatible = "zephyr,power-state";
+				power-state-name = "suspend-to-idle";
+				min-residency-us = <10000>;
+				exit-latency-us = <1000>;
+			};
 		};
 	};
 

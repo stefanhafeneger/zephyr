@@ -7,9 +7,12 @@ zephyr_include_directories(. ../cat1a/common ../common/include)
 # Infineon's Zephyr drivers tell the chip families apart by this
 zephyr_compile_definitions(COMPONENT_CAT1A)
 zephyr_sources(soc.c m0p_start.S)
+zephyr_sources_ifdef(CONFIG_PM power.c)
 
 # The Cortex-M0+ boots first: its code goes at the start of flash.
 zephyr_linker_sources(ROM_START SORT_KEY 0x0m0p m0p_start.ld)
+# The library's functions that have to run from RAM, such as Deep Sleep entry
+zephyr_linker_sources(RAMFUNC_SECTION SORT_KEY 0 ../cat1a/common/ram_func.ld)
 
 # Infineon's driver for the DMA of the buffer RAM, from its USBFXStack
 if(CONFIG_INFINEON_FX20_HBDMA)

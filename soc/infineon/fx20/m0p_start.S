@@ -18,6 +18,8 @@
 
 /* CM4_PWR_CTL: the key 0x05FA, power mode 3 (enabled) */
 #define CM4_PWR_CTL_ENABLE    0x05FA0003
+#define M0P_SCB_SCR           0xE000ED10
+#define M0P_SCR_SLEEPDEEP     0x4
 
 	.syntax unified
 	.cpu cortex-m0plus
@@ -42,6 +44,14 @@ m0p_reset:
 	ldr r0, =CM4_PWR_CTL
 	ldr r1, =CM4_PWR_CTL_ENABLE
 	str r1, [r0]
+	/*
+	 * The chip enters Deep Sleep only when both cores wait in it. This one
+	 * never does anything again, so let its wait count as that.
+	 */
+	ldr r0, =M0P_SCB_SCR
+	ldr r1, =M0P_SCR_SLEEPDEEP
+	str r1, [r0]
+	dsb
 1:	wfi
 	b 1b
 
