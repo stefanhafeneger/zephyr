@@ -12,6 +12,7 @@
 
 #include <zephyr/drivers/usb/udc.h>
 #include <zephyr/kernel.h>
+#include <soc.h>
 
 #include <cy_device.h>
 #include <cy_dma.h>
@@ -102,22 +103,8 @@ static inline struct fx20_ep *fx20_ep_state(const struct device *dev, const uint
 	return &data->ep[USB_EP_DIR_IS_IN(addr) ? DIR_IN : DIR_OUT][USB_EP_GET_IDX(addr)];
 }
 
-/* The chip's buffer RAM: the driver's part and the apps' */
+/* The part of the chip's buffer RAM that is the driver's */
 #define HBW_BASE DT_REG_ADDR(DT_INST_PHANDLE(0, memory_region))
-#define HBW_SIZE MB(1)
-
-static inline bool fx20_in_buffer_ram(const void *const ptr)
-{
-	return (uintptr_t)ptr - HBW_BASE < HBW_SIZE;
-}
-
-/* The Cortex-M4 reads the buffer RAM through a cache, which a DMA's writes pass by */
-static inline void fx20_evict_read_cache(void)
-{
-	MAIN_REG->CTRL |= MAIN_REG_CTRL_EVICT_FAST_AHB_RD_CACHE_Msk;
-	while ((MAIN_REG->CTRL & MAIN_REG_CTRL_EVICT_FAST_AHB_RD_CACHE_Msk) != 0U) {
-	}
-}
 
 /* In udc_infineon_fx20.c */
 

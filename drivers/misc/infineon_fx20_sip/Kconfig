@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig INFINEON_FX20_SIP
+	bool "Infineon EZ-USB FX20 sensor interface port"
+	default y
+	depends on DT_HAS_INFINEON_FX20_SIP_ENABLED
+	select INFINEON_FX20_HBDMA
+	help
+	  The LVDS/LVCMOS interface with its GPIF III state machines and DMA
+	  sockets. Built on Infineon's USBFXStack, which west fetches.
+
+if INFINEON_FX20_SIP
+
+config INFINEON_FX20_SIP_CHANNELS
+	int "Sockets that can be in use at a time"
+	default 4
+	range 1 32
+
+config INFINEON_FX20_SIP_DEPTH
+	int "Buffers a socket can hold"
+	default 8
+	range 2 32
+	help
+	  The product with INFINEON_FX20_SIP_CHANNELS must not exceed the DMA
+	  descriptors the devicetree leaves for this driver, 128 by default.
+
+module = INFINEON_FX20_SIP
+module-str = infineon_fx20_sip
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # INFINEON_FX20_SIP

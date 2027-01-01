@@ -65,7 +65,10 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 #define HBW_NODE   DT_INST_PHANDLE(0, memory_region)
 #define DSCR_COUNT 128U
 
-/* The layout of the buffer RAM; the DMA finds descriptor n at its base + 16n */
+/*
+ * The layout of the buffer RAM; the DMA finds descriptor n at its base + 16n.
+ * The sensor interface driver keeps its descriptors in the reserved part.
+ */
 struct ss_memory {
 	cy_stc_hbdma_desc_t dscr[DSCR_COUNT];
 	uint8_t reserved[4096U - DSCR_COUNT * sizeof(cy_stc_hbdma_desc_t)];

@@ -17,6 +17,7 @@ if UDC_INFINEON_FX20
 config UDC_INFINEON_FX20_SUPERSPEED
 	def_bool USBD_MAX_SPEED_SUPER
 	select USE_INFINEON_TIMER
+	select INFINEON_FX20_HBDMA
 
 config UDC_INFINEON_FX20_SS_BUFFER_SIZE
 	int "SuperSpeed buffer size per endpoint direction"

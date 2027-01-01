@@ -10,3 +10,9 @@ config SOC_FAMILY_INFINEON_FX20
 	select SOC_EARLY_INIT_HOOK
 	select BUILD_OUTPUT_HEX
 	select HAS_SEGGER_RTT if ZEPHYR_SEGGER_MODULE
+
+config INFINEON_FX20_HBDMA
+	bool
+	help
+	  Infineon's driver for the DMA of the buffer RAM, which the SuperSpeed
+	  and sensor interface drivers share.

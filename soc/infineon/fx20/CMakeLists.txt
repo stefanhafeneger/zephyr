@@ -11,4 +11,16 @@ zephyr_sources(soc.c m0p_start.S)
 # The Cortex-M0+ boots first: its code goes at the start of flash.
 zephyr_linker_sources(ROM_START SORT_KEY 0x0m0p m0p_start.ld)
 
+# Infineon's driver for the DMA of the buffer RAM, from its USBFXStack
+if(CONFIG_INFINEON_FX20_HBDMA)
+  set(hbdma_dir ${ZEPHYR_HAL_INFINEON_MODULE_DIR}/../usbfxstack/sources)
+  zephyr_library_named(infineon_fx20_hbdma)
+  zephyr_library_include_directories(
+    ${hbdma_dir}/fx_usb_common
+    ${hbdma_dir}/fx_utils
+    ${hbdma_dir}/hb_dma
+  )
+  zephyr_library_sources(${hbdma_dir}/hb_dma/cy_hbdma.c)
+endif()
+
 set(SOC_LINKER_SCRIPT ${ZEPHYR_BASE}/include/zephyr/arch/arm/cortex_m/scripts/linker.ld CACHE INTERNAL "")

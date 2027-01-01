@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Infineon EZ-USB FX20 sensor interface port: the LVDS/LVCMOS interface, its
+  two GPIF III state machines and their DMA sockets. Its pins are dedicated.
+
+compatible: "infineon,fx20-sip"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  interrupts:
+    required: true
+    description: |
+      The interface's interrupt, then those of the DMA adapters of port 0 and
+      port 1.
+
+  first-descriptor:
+    type: int
+    required: true
+    description: |
+      The first of the buffer RAM DMA's descriptors for this driver to use. The
+      DMA finds descriptor n 16n bytes into the buffer RAM. The USB driver has
+      those below 128, and its buffers start where the 256th would be.

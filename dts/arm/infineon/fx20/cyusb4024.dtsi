@@ -582,6 +582,16 @@
 		};
 
 		/* The SuperSpeed USB port */
+		/* LVDS/LVCMOS: camera and other sensor data */
+		sip: sensorif@406c0000 {
+			compatible = "infineon,fx20-sip";
+			reg = <0x406c0000 0x10000>;
+			/* The interface, then the DMA adapter of each port */
+			interrupts = <135 5>, <140 5>, <141 5>;
+			first-descriptor = <128>;
+			status = "disabled";
+		};
+
 		usbss: usb@40430000 {
 			compatible = "infineon,fx20-udc";
 			reg = <0x40430000 0x10000>;
