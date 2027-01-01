@@ -42,6 +42,9 @@ struct fx20_msg {
 	uint32_t data[2];
 };
 
+/* Buffers an IN endpoint's DMA can hold at once at SuperSpeed */
+#define FX20_RING 4U
+
 struct fx20_ep {
 	cy_stc_app_endp_dma_set_t dma;
 	uint32_t len; /* bytes of the running transfer */
@@ -51,6 +54,11 @@ struct fx20_ep {
 	uint8_t seq;      /* counts aborts, to drop late DMA interrupts */
 	uint16_t retry;   /* SuperSpeed: blocks of the retry buffer, 0 for none */
 	uint8_t retry_at; /* and the first of them */
+	/* SuperSpeed IN: buffers off the queue, which the DMA sends one after another */
+	struct net_buf *ring[FX20_RING];
+	uint8_t head;   /* the oldest of them */
+	uint8_t queued; /* how many */
+	bool running;   /* the socket is on, sending or waiting for more */
 };
 
 struct udc_fx20_config {

@@ -61,7 +61,7 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 #define RETRY_BLOCKS 64U
 
 #define HBW_NODE   DT_INST_PHANDLE(0, memory_region)
-#define DSCR_COUNT 64U
+#define DSCR_COUNT 128U
 
 /* The layout of the buffer RAM; the DMA finds descriptor n at its base + 16n */
 struct ss_memory {
@@ -72,7 +72,7 @@ struct ss_memory {
 
 BUILD_ASSERT(HBW_BASE == CY_HBW_SRAM_BASE_ADDR);
 BUILD_ASSERT(sizeof(struct ss_memory) <= DT_REG_SIZE(HBW_NODE));
-BUILD_ASSERT(1U + 2U * NUM_EPS <= DSCR_COUNT);
+BUILD_ASSERT(1U + 2U * NUM_EPS + NUM_EPS * FX20_RING <= DSCR_COUNT);
 
 #define SS_MEM ((struct ss_memory *)DT_REG_ADDR(HBW_NODE))
 
@@ -171,6 +171,140 @@ static void dma_start(const struct device *dev, const uint8_t addr, uint8_t *con
 	(void)Cy_HBDma_SocketEnable(&data->hbdma, sock);
 }
 
+/*
+ * To the host, bulk buffers that the DMA can send as they are go into a ring of
+ * descriptors which the socket follows by itself. Started one at a time, the
+ * link would idle while software gets to the next one.
+ */
+static uint16_t ring_dscr(const uint8_t addr, const uint32_t slot)
+{
+	return 1U + 2U * NUM_EPS + USB_EP_GET_IDX(addr) * FX20_RING + slot;
+}
+
+static bool ring_takes(const struct udc_ep_config *const cfg, const struct net_buf *const buf)
+{
+	return USB_EP_DIR_IS_IN(cfg->addr) && USB_EP_GET_IDX(cfg->addr) != 0U &&
+	       (cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_BULK &&
+	       buf->len > 0U && buf->len <= DIRECT_MAX && dma_reaches(buf->data) &&
+	       !udc_ep_buf_has_zlp(buf);
+}
+
+/* Write a slot's descriptor: full with buf's data, or empty without one */
+static void ring_write(const struct device *dev, const uint8_t addr, const uint32_t slot,
+		       const struct net_buf *const buf)
+{
+	const struct udc_fx20_data *data = udc_get_private(dev);
+	const uint32_t id = (uint32_t)socket_of(addr);
+	const uint32_t next = ring_dscr(addr, (slot + 1U) % FX20_RING);
+	cy_stc_hbdma_desc_t dscr = {
+		.sync = (id & 0x0FU) | ((id & 0xF0U) << 4) |
+			LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_SYNC_EN_CONS_EVENT_Msk |
+			LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_SYNC_EN_CONS_INT_Msk | (0x3FUL << 24),
+		.chain = next | (next << 16),
+	};
+
+	if (buf != NULL) {
+		dscr.pBuffer = buf->data;
+		dscr.size = CY_HBDMA_DSCR_SET_SIZE_BY_COUNT(data->en_64k, 0U, buf->len);
+		dscr.size = CY_HBDMA_DSCR_SET_BYTECNT(data->en_64k, dscr.size, buf->len);
+		dscr.size |= LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_SIZE_BUFFER_OCCUPIED_Msk;
+	}
+	(void)Cy_HBDma_SetDescriptor(ring_dscr(addr, slot), &dscr);
+}
+
+static void ring_start(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	const struct fx20_ep *ep = fx20_ep_state(dev, addr);
+	const cy_hbdma_socket_id_t sock = socket_of(addr);
+	cy_stc_hbdma_sockconfig_t conf = {
+		.actDscrIndex = ring_dscr(addr, ep->head),
+		.reqXferSize = 0U, /* no end */
+		.intrMask = USB32DEV_ADAPTER_DMA_SCK_INTR_MASK_CONSUME_EVENT_Msk,
+		.status = LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_TRUNCATE_Msk |
+			  LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_EN_CONS_EVENTS_Msk |
+			  LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_SUSP_TRANS_Msk,
+	};
+
+	(void)Cy_HBDma_SocketDisable(&data->hbdma, sock);
+	for (uint32_t i = 0U; i < FX20_RING; i++) {
+		const uint32_t slot = (ep->head + i) % FX20_RING;
+
+		ring_write(dev, addr, slot, i < ep->queued ? ep->ring[slot] : NULL);
+	}
+	(void)Cy_HBDma_SetSocketConfig(&data->hbdma, sock, &conf);
+	(void)Cy_HBDma_SocketEnable(&data->hbdma, sock);
+}
+
+/* Report the buffers the DMA has emptied, oldest first */
+static void ring_reap(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+
+	/* The DMA clears a descriptor's full bit past the CPU's read cache */
+	fx20_evict_read_cache();
+
+	while (ep->queued != 0U) {
+		const uint16_t at = ring_dscr(cfg->addr, ep->head);
+		struct net_buf *buf = ep->ring[ep->head];
+
+		if ((*(volatile uint32_t *)&SS_MEM->dscr[at].size &
+		     LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_SIZE_BUFFER_OCCUPIED_Msk) != 0U) {
+			break;
+		}
+		ep->head = (ep->head + 1U) % FX20_RING;
+		ep->queued--;
+		net_buf_pull(buf, buf->len);
+		udc_submit_ep_event(dev, buf, 0);
+	}
+}
+
+/*
+ * After the socket has stopped: report what it sent, and put the rest back at
+ * the head of the queue, where everything else looks for it.
+ */
+static void ring_empty(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+
+	ring_reap(dev, cfg);
+	while (ep->queued != 0U) {
+		ep->queued--;
+		k_queue_prepend(&cfg->fifo._queue, ep->ring[(ep->head + ep->queued) % FX20_RING]);
+	}
+}
+
+/* Hand the ring what the queue holds, as far as it takes it */
+static void ring_fill(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+	struct net_buf *buf;
+
+	while (ep->queued < FX20_RING) {
+		const uint32_t slot = (ep->head + ep->queued) % FX20_RING;
+
+		buf = udc_buf_peek(cfg);
+		if (buf == NULL || !ring_takes(cfg, buf)) {
+			break;
+		}
+		ep->ring[slot] = udc_buf_get(cfg);
+		ep->queued++;
+		if (ep->running) {
+			ring_write(dev, cfg->addr, slot, buf);
+			(void)Cy_HBDma_SendSocketEvent(&data->hbdma, socket_of(cfg->addr), true);
+		}
+	}
+
+	if (ep->queued != 0U && !ep->running) {
+		ring_start(dev, cfg->addr);
+		ep->running = true;
+	}
+	if (ep->queued != 0U) {
+		udc_ep_set_busy(cfg, true);
+	}
+}
+
 /* Bytes a finished OUT transfer brought */
 static uint32_t dma_count(const struct device *dev, const uint8_t addr)
 {
@@ -195,7 +329,8 @@ static bool dma_event(cy_hbdma_socket_id_t sock, cy_en_hbdma_sock_evt_t type, ui
 	ARG_UNUSED(dscr);
 
 	if (idx < NUM_EPS &&
-	    (type == CY_HBDMA_SOCK_XFERDONE_EVT || type == CY_HBDMA_SOCK_ERROR_EVT)) {
+	    (type == CY_HBDMA_SOCK_XFERDONE_EVT || type == CY_HBDMA_SOCK_CONSUME_EVT ||
+	     type == CY_HBDMA_SOCK_ERROR_EVT)) {
 		msg.data[0] = addr;
 		msg.data[1] = fx20_ep_state(dev, addr)->seq | ((uint32_t)type << 8);
 		fx20_post_msg(udc_get_private(dev), &msg);
@@ -244,7 +379,14 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 	struct net_buf *buf;
 	uint8_t *at;
 
-	if (udc_ep_is_busy(cfg) || cfg->stat.halted) {
+	if (cfg->stat.halted) {
+		return;
+	}
+	/* The ring takes more while it runs, unless a single transfer does */
+	if (ep->queued != 0U || !udc_ep_is_busy(cfg)) {
+		ring_fill(dev, cfg);
+	}
+	if (udc_ep_is_busy(cfg)) {
 		return;
 	}
 
@@ -275,7 +417,24 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 	}
 
 	udc_ep_set_busy(cfg, true);
+	ep->running = false; /* the ring's socket now does this one transfer */
 	dma_start(dev, cfg->addr, at, ep->len);
+}
+
+/* Complete the buffers the DMA has emptied, and go on */
+static void ring_done(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+
+	if (!ep->running) {
+		return; /* a single transfer has the socket again */
+	}
+
+	ring_reap(dev, cfg);
+	if (ep->queued == 0U) {
+		udc_ep_set_busy(cfg, false);
+	}
+	fx20_ss_ep_next(dev, cfg);
 }
 
 static void ep_done(const struct device *dev, const uint8_t addr)
@@ -347,6 +506,7 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	key = irq_lock();
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_of(addr));
 	fx20_ep_state(dev, addr)->seq++;
+	fx20_ep_state(dev, addr)->running = false;
 	irq_unlock(key);
 
 	/* Before the socket or the buffer is used again: let the DMA come to rest */
@@ -365,6 +525,10 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 			eepm | USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk;
 		k_busy_wait(1);
 		data->ss.pEpmBase->EEPM_ENDPOINT[idx] = eepm;
+	}
+
+	if (fx20_ep_state(dev, addr)->queued != 0U) {
+		ring_empty(dev, cfg);
 	}
 }
 
@@ -667,6 +831,10 @@ static void handle_dma(const struct device *dev, const uint32_t dat[2])
 
 	if (fx20_ep_state(dev, addr)->seq != (uint8_t)dat[1]) {
 		return; /* the transfer was aborted meanwhile */
+	}
+	if ((dat[1] >> 8) == CY_HBDMA_SOCK_CONSUME_EVT) {
+		ring_done(dev, udc_get_ep_cfg(dev, addr));
+		return;
 	}
 	if ((dat[1] >> 8) != CY_HBDMA_SOCK_XFERDONE_EVT) {
 		LOG_ERR("DMA error on ep 0x%02x", addr);
