@@ -21,10 +21,21 @@
 		};
 	};
 
-	/* 128 KB, of which the last 2176 bytes are reserved for system use. */
-	sram0: memory@8000000 {
+	/*
+	 * 128 KB, split as in Infineon's linker scripts: the first 8 KB serve the
+	 * Cortex-M0+, the last 2176 bytes are reserved for system use.
+	 *
+	 * The M0+'s stack is what the system calls that program the flash run on,
+	 * and debug probes load their flash routine from 0x08002400 up.
+	 */
+	m0p_sram: memory@8000000 {
 		compatible = "mmio-sram";
-		reg = <0x08000000 0x1f780>;
+		reg = <0x08000000 0x2000>;
+	};
+
+	sram0: memory@8002000 {
+		compatible = "mmio-sram";
+		reg = <0x08002000 0x1d780>;
 	};
 
 	/*

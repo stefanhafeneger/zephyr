@@ -7,6 +7,11 @@
  * sleep.
  */
 
+#include <zephyr/devicetree.h>
+
+/* The end of the RAM set aside for this core; the Cortex-M4 never touches it */
+#define M0P_STACK_TOP (DT_REG_ADDR(DT_NODELABEL(m0p_sram)) + DT_REG_SIZE(DT_NODELABEL(m0p_sram)))
+
 /* CPUSS registers */
 #define CM4_VECTOR_TABLE_BASE 0x40200200
 #define CM4_PWR_CTL           0x40201200
@@ -19,7 +24,7 @@
 	.thumb
 
 	.section .m0p_vectors, "a"
-	.word m0p_stack_top
+	.word M0P_STACK_TOP
 	.word m0p_reset
 	.word m0p_fault /* NMI */
 	.word m0p_fault /* HardFault */
@@ -46,9 +51,3 @@ m0p_fault:
 	b m0p_fault
 
 	.ltorg
-
-	/* Only an exception would use it. */
-	.section .noinit.m0p_stack, "aw", %nobits
-	.balign 8
-	.space 256
-m0p_stack_top:

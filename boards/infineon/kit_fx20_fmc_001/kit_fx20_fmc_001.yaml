@@ -18,6 +18,6 @@ supported:
   - uart
   - usbd
   - watchdog
-ram: 125
+ram: 117
 flash: 512
 vendor: infineon
