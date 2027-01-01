@@ -49,6 +49,8 @@ BUILD_ASSERT(UDC_BUF_ALIGN >= 4);
 #define ADDR_TIMEOUT  K_MSEC(100)
 #define DMA_SETTLE_US 20U   /* the DataWire copies a packet in a few */
 #define DMA_WAIT_US   100U
+#define NAK_WAIT_US   50U   /* a packet of 512 bytes, and its DMA, several times over */
+#define EPM_FLUSH_US  10U   /* as the controller layer holds a flush */
 #define CTRL_WAIT_US  100000U
 
 /* The controller layer logs its progress through this */
@@ -127,16 +129,33 @@ static void ep_stop(const struct device *dev, const uint8_t addr)
 		return;
 	}
 
+	/*
+	 * Answer the host with NAK before the DMA is stopped, and let a packet on
+	 * the wire end. The DMA of received packets gets done with them in that
+	 * time: cut off within one, it would leave the endpoint stuck.
+	 */
+	if (idx != 0U) {
+		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, cal_dir(addr), true);
+		k_busy_wait(NAK_WAIT_US);
+	}
+
 	key = irq_lock();
 	Cy_USBHS_App_ResetEpDma(&ep->dma);
 	Cy_USBHS_App_ClearDmaInterrupt(&ep->dma);
 	ep->seq++;
 	irq_unlock(key);
 
-	if (USB_EP_DIR_IS_IN(addr)) {
+	if (USB_EP_DIR_IS_IN(addr) && idx != 0U) {
+		/*
+		 * Cy_USBHS_Cal_FlushEndp() only flushes if a whole packet waits,
+		 * which leaves part of one to shift everything sent after it.
+		 */
+		data->cal.pCalBase->EEPM_ENDPOINT[idx] |= USBHSDEV_EEPM_ENDPOINT_EGRS_FLUSH_EP_Msk;
+		k_busy_wait(EPM_FLUSH_US);
+		data->cal.pCalBase->EEPM_ENDPOINT[idx] &= ~USBHSDEV_EEPM_ENDPOINT_EGRS_FLUSH_EP_Msk;
+		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_IN, false);
+	} else if (USB_EP_DIR_IS_IN(addr)) {
 		(void)Cy_USBHS_Cal_FlushEndp(&data->cal, idx, CY_USB_ENDP_DIR_IN);
-	} else if (idx != 0U) {
-		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
 	}
 }
 
@@ -617,6 +636,9 @@ static void handle_dma(const struct device *dev, const uint32_t dat[2])
 
 	if (ep->seq != (uint8_t)dat[1]) {
 		return; /* the transfer was aborted meanwhile */
+	}
+	if (cause == CY_DMA_INTR_CAUSE_ACTIVE_CH_DISABLED) {
+		return; /* from stopping a channel that was at work */
 	}
 	if (cause != CY_DMA_INTR_CAUSE_COMPLETION) {
 		LOG_ERR("DMA error %u on ep 0x%02x", cause, addr);
