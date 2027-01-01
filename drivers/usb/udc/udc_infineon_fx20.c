@@ -1061,6 +1061,78 @@ static int udc_fx20_disable(const struct device *dev)
 	return 0;
 }
 
+/* A plug goes in and out with bounces */
+#define VBUS_DEBOUNCE K_MSEC(20)
+
+static void vbus_work_handler(struct k_work *work)
+{
+	struct udc_fx20_data *data =
+		CONTAINER_OF(k_work_delayable_from_work(work), struct udc_fx20_data, vbus_work);
+	const struct udc_fx20_config *config = data->dev->config;
+	const bool vbus = gpio_pin_get_dt(&config->vbus) > 0;
+
+	if (vbus != data->vbus) {
+		data->vbus = vbus;
+		udc_submit_event(data->dev, vbus ? UDC_EVT_VBUS_READY : UDC_EVT_VBUS_REMOVED, 0);
+	}
+}
+
+static void vbus_changed(const struct device *port, struct gpio_callback *cb, uint32_t pins)
+{
+	struct udc_fx20_data *data = CONTAINER_OF(cb, struct udc_fx20_data, vbus_cb);
+
+	ARG_UNUSED(port);
+	ARG_UNUSED(pins);
+	k_work_reschedule(&data->vbus_work, VBUS_DEBOUNCE);
+}
+
+static int vbus_init(const struct device *dev)
+{
+	const struct udc_fx20_config *config = dev->config;
+	struct udc_fx20_data *data = udc_get_private(dev);
+	int err;
+
+	if (config->vbus.port == NULL) {
+		return 0;
+	}
+	if (!gpio_is_ready_dt(&config->vbus)) {
+		return -ENODEV;
+	}
+
+	gpio_init_callback(&data->vbus_cb, vbus_changed, BIT(config->vbus.pin));
+	err = gpio_pin_configure_dt(&config->vbus, GPIO_INPUT);
+	if (err == 0) {
+		err = gpio_add_callback_dt(&config->vbus, &data->vbus_cb);
+	}
+	if (err == 0) {
+		err = gpio_pin_interrupt_configure_dt(&config->vbus, GPIO_INT_EDGE_BOTH);
+	}
+	if (err != 0) {
+		return err;
+	}
+
+	/* Tell the stack if a host is there already */
+	data->vbus = false;
+	(void)k_work_reschedule(&data->vbus_work, K_NO_WAIT);
+
+	return 0;
+}
+
+static void vbus_shutdown(const struct device *dev)
+{
+	const struct udc_fx20_config *config = dev->config;
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct k_work_sync sync;
+
+	if (config->vbus.port == NULL) {
+		return;
+	}
+
+	(void)gpio_pin_interrupt_configure_dt(&config->vbus, GPIO_INT_DISABLE);
+	(void)gpio_remove_callback_dt(&config->vbus, &data->vbus_cb);
+	(void)k_work_cancel_delayable_sync(&data->vbus_work, &sync);
+}
+
 static int udc_fx20_init(const struct device *dev)
 {
 	const struct udc_fx20_config *config = dev->config;
@@ -1090,12 +1162,19 @@ static int udc_fx20_init(const struct device *dev)
 		return -EIO;
 	}
 
+	if (vbus_init(dev) != 0) {
+		LOG_ERR("Failed to set up VBUS detection");
+		return -EIO;
+	}
+
 	return 0;
 }
 
 static int udc_fx20_shutdown(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
+
+	vbus_shutdown(dev);
 
 	if (udc_ep_disable_internal(dev, USB_CONTROL_EP_OUT) ||
 	    udc_ep_disable_internal(dev, USB_CONTROL_EP_IN)) {
@@ -1154,6 +1233,9 @@ static int udc_fx20_preinit(const struct device *dev)
 	udc->caps.out_ack = true;
 	udc->caps.addr_before_status = true;
 	udc->caps.rwup = true;
+	data->dev = dev;
+	k_work_init_delayable(&data->vbus_work, vbus_work_handler);
+	udc->caps.can_detect_vbus = config->vbus.port != NULL;
 
 	for (unsigned int i = 0; i < NUM_EPS && err == 0; i++) {
 		err = register_ep(dev, &config->ep_out[i], i);
@@ -1234,6 +1316,7 @@ static const struct udc_fx20_config udc_fx20_config = {
 	.irq_config = udc_fx20_irq_config,
 	.stack = udc_fx20_stack,
 	.stack_size = K_KERNEL_STACK_SIZEOF(udc_fx20_stack),
+	.vbus = GPIO_DT_SPEC_INST_GET_OR(0, vbus_gpios, {0}),
 };
 
 static struct udc_fx20_data udc_fx20_priv;

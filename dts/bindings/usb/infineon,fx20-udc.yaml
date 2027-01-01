@@ -24,3 +24,7 @@ properties:
     type: phandle
     required: true
     description: The buffer RAM the SuperSpeed DMA works from
+  vbus-gpios:
+    description: |
+      A pin that is active while the host powers the bus. With it the stack
+      is told when a host comes and goes, and samples connect only then.

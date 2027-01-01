@@ -10,6 +10,7 @@
 
 #include "udc_common.h"
 
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/usb/udc.h>
 #include <zephyr/kernel.h>
 #include <soc.h>
@@ -70,6 +71,7 @@ struct udc_fx20_config {
 	void (*irq_config)(void);
 	k_thread_stack_t *stack;
 	size_t stack_size;
+	struct gpio_dt_spec vbus; /* optional: shows the host's power */
 };
 
 struct udc_fx20_data {
@@ -87,12 +89,16 @@ struct udc_fx20_data {
 	struct fx20_ep ep[2][NUM_EPS];
 	atomic_t counting; /* USB 2.0 IN endpoints whose bytes are being counted off */
 	struct k_thread thread;
+	const struct device *dev;
+	struct gpio_callback vbus_cb;
+	struct k_work_delayable vbus_work;
 	struct k_msgq msgq;
 	char __aligned(4) msgq_buf[64 * sizeof(struct fx20_msg)];
 	struct k_sem addr_sem;
 	uint16_t ctrl_len; /* wLength of the current SETUP */
 	bool hs_connected; /* the USB 2.0 pull-up is on */
 	bool speed_hs;
+	bool vbus;          /* the host's power, as last told to the stack */
 	bool speed_ss;      /* the SuperSpeed link is the one in use */
 	bool reset_pending; /* bus reset not yet told to the stack */
 	bool addr_pending;  /* status stage of SET_ADDRESS not yet seen */

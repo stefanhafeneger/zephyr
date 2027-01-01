@@ -112,6 +112,10 @@
 	};
 };
 
+&gpio_prt4 {
+	status = "okay";
+};
+
 &gpio_prt11 {
 	status = "okay";
 };
@@ -132,6 +136,8 @@
 #ifndef KIT_FX20_J3_CONSOLE
 zephyr_udc0: &usbss {
 	status = "okay";
+	/* VBUSDETECTn: low while J2 has power from a host */
+	vbus-gpios = <&gpio_prt4 0 GPIO_ACTIVE_LOW>;
 };
 #endif
 

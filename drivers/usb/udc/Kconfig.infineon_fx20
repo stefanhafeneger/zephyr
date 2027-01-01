@@ -5,6 +5,7 @@ config UDC_INFINEON_FX20
 	bool "Infineon EZ-USB FX20 device controller driver"
 	default y
 	depends on DT_HAS_INFINEON_FX20_UDC_ENABLED
+	select GPIO
 	select USE_INFINEON_DMA
 	select UDC_DRIVER_HAS_SUPER_SPEED_SUPPORT
 	help
