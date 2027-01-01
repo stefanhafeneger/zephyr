@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 Stefan Hafeneger
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  SPI NOR flash on an Infineon SMIF. Size, sector sizes and commands are read
+  from the flash's SFDP table.
+
+compatible: "infineon,smif-nor"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+    description: Chip select, 0 to 3
+
+  data-line:
+    type: int
+    required: true
+    enum: [0, 2, 4, 6]
+    description: The SMIF data line wired to the flash's first data line
+
+  quad-enable-s25fs:
+    type: boolean
+    description: |
+      The flash is an S25FS-S: set the quad bit in the volatile copy of its
+      configuration register at start, so that it reads on four lines. Without
+      this, four lines are used only if the flash already has quad mode on.

@@ -8,10 +8,12 @@ arch: arm
 toolchain:
   - zephyr
 supported:
+  - can
   - counter
   - crypto
   - dma
   - entropy
+  - flash
   - gpio
   - hwinfo
   - i2c

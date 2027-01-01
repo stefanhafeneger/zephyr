@@ -135,6 +135,14 @@
 			status = "disabled";
 		};
 
+		smif0: smif@40410000 {
+			compatible = "infineon,smif";
+			reg = <0x40410000 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		canfd0: canfd@40580000 {
 			compatible = "infineon,canfd-controller";
 			reg = <0x40580000 0x1088>, <0x40590000 0x1000>;

@@ -54,6 +54,20 @@ config INFINEON_CAT1_QSPI_FLASH
 	help
 	  Enable the QSPI Flash driver for Infineon CAT1 family.
 
+config FLASH_INFINEON_SMIF_NOR
+	bool "SPI NOR flash on Infineon's SMIF"
+	default y
+	depends on DT_HAS_INFINEON_SMIF_NOR_ENABLED
+	select FLASH_HAS_DRIVER_ENABLED
+	select FLASH_HAS_PAGE_LAYOUT
+	select FLASH_HAS_EXPLICIT_ERASE
+	select FLASH_JESD216
+	select PINCTRL
+	select USE_INFINEON_SMIF
+	help
+	  Enable the driver for SPI NOR flashes on the SMIF block, which reads
+	  their SFDP table through the peripheral driver library.
+
 config FLASH_INFINEON_SMIF_HW_INIT
 	bool "Initialize SMIF hardware in the flash driver"
 	depends on INFINEON_CAT1_QSPI_FLASH

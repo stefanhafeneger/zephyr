@@ -127,6 +127,10 @@
 				pinmux = <DT_CAT1_PINMUX(6, 0, HSIOM_SEL_ACT_6)>;
 			};
 
+			/omit-if-no-ref/ p6_0_smif_spi_clk: p6_0_smif_spi_clk {
+				pinmux = <DT_CAT1_PINMUX(6, 0, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p6_1_scb3_spi_m_select0: p6_1_scb3_spi_m_select0 {
 				pinmux = <DT_CAT1_PINMUX(6, 1, HSIOM_SEL_ACT_8)>;
 			};
@@ -139,12 +143,28 @@
 				pinmux = <DT_CAT1_PINMUX(6, 1, HSIOM_SEL_ACT_6)>;
 			};
 
+			/omit-if-no-ref/ p6_1_smif_spi_select0: p6_1_smif_spi_select0 {
+				pinmux = <DT_CAT1_PINMUX(6, 1, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p6_2_scb3_spi_m_mosi: p6_2_scb3_spi_m_mosi {
 				pinmux = <DT_CAT1_PINMUX(6, 2, HSIOM_SEL_ACT_8)>;
 			};
 
+			/omit-if-no-ref/ p6_2_smif_spi_select1: p6_2_smif_spi_select1 {
+				pinmux = <DT_CAT1_PINMUX(6, 2, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p6_3_scb3_spi_m_miso: p6_3_scb3_spi_m_miso {
 				pinmux = <DT_CAT1_PINMUX(6, 3, HSIOM_SEL_ACT_8)>;
+			};
+
+			/omit-if-no-ref/ p6_3_smif_spi_select2: p6_3_smif_spi_select2 {
+				pinmux = <DT_CAT1_PINMUX(6, 3, HSIOM_SEL_ACT_5)>;
+			};
+
+			/omit-if-no-ref/ p6_4_smif_spi_select3: p6_4_smif_spi_select3 {
+				pinmux = <DT_CAT1_PINMUX(6, 4, HSIOM_SEL_ACT_5)>;
 			};
 
 			/omit-if-no-ref/ p7_0_scb0_i2c_scl: p7_0_scb0_i2c_scl {
@@ -159,6 +179,10 @@
 				pinmux = <DT_CAT1_PINMUX(7, 0, HSIOM_SEL_ACT_8)>;
 			};
 
+			/omit-if-no-ref/ p7_0_smif_spi_data0: p7_0_smif_spi_data0 {
+				pinmux = <DT_CAT1_PINMUX(7, 0, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p7_1_scb0_i2c_sda: p7_1_scb0_i2c_sda {
 				pinmux = <DT_CAT1_PINMUX(7, 1, HSIOM_SEL_DS_1)>;
 			};
@@ -171,12 +195,20 @@
 				pinmux = <DT_CAT1_PINMUX(7, 1, HSIOM_SEL_ACT_8)>;
 			};
 
+			/omit-if-no-ref/ p7_1_smif_spi_data1: p7_1_smif_spi_data1 {
+				pinmux = <DT_CAT1_PINMUX(7, 1, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p7_2_scb0_uart_cts: p7_2_scb0_uart_cts {
 				pinmux = <DT_CAT1_PINMUX(7, 2, HSIOM_SEL_ACT_6)>;
 			};
 
 			/omit-if-no-ref/ p7_2_scb2_spi_m_mosi: p7_2_scb2_spi_m_mosi {
 				pinmux = <DT_CAT1_PINMUX(7, 2, HSIOM_SEL_ACT_8)>;
+			};
+
+			/omit-if-no-ref/ p7_2_smif_spi_data2: p7_2_smif_spi_data2 {
+				pinmux = <DT_CAT1_PINMUX(7, 2, HSIOM_SEL_ACT_5)>;
 			};
 
 			/omit-if-no-ref/ p7_3_scb0_uart_rts: p7_3_scb0_uart_rts {
@@ -191,8 +223,20 @@
 				pinmux = <DT_CAT1_PINMUX(7, 3, HSIOM_SEL_ACT_6)>;
 			};
 
+			/omit-if-no-ref/ p7_3_smif_spi_data3: p7_3_smif_spi_data3 {
+				pinmux = <DT_CAT1_PINMUX(7, 3, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p7_4_scb2_uart_cts: p7_4_scb2_uart_cts {
 				pinmux = <DT_CAT1_PINMUX(7, 4, HSIOM_SEL_ACT_6)>;
+			};
+
+			/omit-if-no-ref/ p7_4_smif_spi_data4: p7_4_smif_spi_data4 {
+				pinmux = <DT_CAT1_PINMUX(7, 4, HSIOM_SEL_ACT_5)>;
+			};
+
+			/omit-if-no-ref/ p7_5_smif_spi_data5: p7_5_smif_spi_data5 {
+				pinmux = <DT_CAT1_PINMUX(7, 5, HSIOM_SEL_ACT_5)>;
 			};
 
 			/omit-if-no-ref/ p7_6_scb1_i2c_sda: p7_6_scb1_i2c_sda {
@@ -203,12 +247,20 @@
 				pinmux = <DT_CAT1_PINMUX(7, 6, HSIOM_SEL_ACT_6)>;
 			};
 
+			/omit-if-no-ref/ p7_6_smif_spi_data6: p7_6_smif_spi_data6 {
+				pinmux = <DT_CAT1_PINMUX(7, 6, HSIOM_SEL_ACT_5)>;
+			};
+
 			/omit-if-no-ref/ p7_7_scb1_i2c_scl: p7_7_scb1_i2c_scl {
 				pinmux = <DT_CAT1_PINMUX(7, 7, HSIOM_SEL_ACT_7)>;
 			};
 
 			/omit-if-no-ref/ p7_7_scb1_uart_tx: p7_7_scb1_uart_tx {
 				pinmux = <DT_CAT1_PINMUX(7, 7, HSIOM_SEL_ACT_6)>;
+			};
+
+			/omit-if-no-ref/ p7_7_smif_spi_data7: p7_7_smif_spi_data7 {
+				pinmux = <DT_CAT1_PINMUX(7, 7, HSIOM_SEL_ACT_5)>;
 			};
 
 			/omit-if-no-ref/ p8_0_pdm0_clk0: p8_0_pdm0_clk0 {

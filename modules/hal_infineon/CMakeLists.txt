@@ -58,7 +58,10 @@ if(CONFIG_SOC_FAMILY_INFINEON_CAT1
   ## Add abstraction-rtos sources
   add_subdirectory(abstraction-rtos)
 
-  add_subdirectory(serial-flash)
+  # The serial flash library needs Infineon's HAL, which the FX20 has none of
+  if(NOT CONFIG_SOC_SERIES_FX20)
+    add_subdirectory(serial-flash)
+  endif()
 endif()
 
 if(CONFIG_SOC_FAMILY_INFINEON_EDGE)

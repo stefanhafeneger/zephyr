@@ -101,6 +101,23 @@ static void usbss_init(void)
 }
 #endif
 
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_smif)
+/* The serial memory interface: CLK_HF1, PLL0 / 2 = 75 MHz */
+static void smif_clock_init(void)
+{
+	cy_en_sysclk_status_t status;
+
+	status = Cy_SysClk_ClkHfSetSource(1U, CY_SYSCLK_CLKHF_IN_CLKPATH1);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfSetDivider(1U, CY_SYSCLK_CLKHF_DIVIDE_BY_2);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfEnable(1U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+
+	ARG_UNUSED(status);
+}
+#endif
+
 #if NEEDS_AUDIO_CLOCK
 /*
  * The interface clock of PDM and TDM is CLK_HF3: 49.152 MHz (1024 x 48 kHz).
@@ -190,6 +207,9 @@ void soc_early_init_hook(void)
 #endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 	usbfs_clock_init();
+#endif
+#if DT_HAS_COMPAT_STATUS_OKAY(infineon_smif)
+	smif_clock_init();
 #endif
 #if NEEDS_AUDIO_CLOCK
 	audio_clock_init();

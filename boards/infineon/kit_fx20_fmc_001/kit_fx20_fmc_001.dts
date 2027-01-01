@@ -349,6 +349,86 @@ spi6: &scb6_spi {
 	dma-names = "tx", "rx";
 };
 
+/*
+ * The two QSPI flashes, S25FS256S: chip selects on P6.1 and P6.2, data on
+ * P7.0 to P7.3 and P7.4 to P7.7, clock shared on P6.0.
+ */
+&p6_0_smif_spi_clk {
+	drive-push-pull;
+};
+
+&p6_1_smif_spi_select0 {
+	drive-push-pull;
+};
+
+&p6_2_smif_spi_select1 {
+	drive-push-pull;
+};
+
+&p7_0_smif_spi_data0 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_1_smif_spi_data1 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_2_smif_spi_data2 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_3_smif_spi_data3 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_4_smif_spi_data4 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_5_smif_spi_data5 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_6_smif_spi_data6 {
+	drive-push-pull;
+	input-enable;
+};
+
+&p7_7_smif_spi_data7 {
+	drive-push-pull;
+	input-enable;
+};
+
+&smif0 {
+	pinctrl-0 = <&p6_0_smif_spi_clk &p6_1_smif_spi_select0 &p6_2_smif_spi_select1
+		     &p7_0_smif_spi_data0 &p7_1_smif_spi_data1
+		     &p7_2_smif_spi_data2 &p7_3_smif_spi_data3
+		     &p7_4_smif_spi_data4 &p7_5_smif_spi_data5
+		     &p7_6_smif_spi_data6 &p7_7_smif_spi_data7>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	qspi_flash0: flash@0 {
+		compatible = "infineon,smif-nor";
+		reg = <0>;
+		data-line = <0>;
+		quad-enable-s25fs;
+	};
+
+	qspi_flash1: flash@1 {
+		compatible = "infineon,smif-nor";
+		reg = <1>;
+		data-line = <4>;
+		quad-enable-s25fs;
+	};
+};
+
 &tcpwm0_0 {
 	status = "okay";
 };
