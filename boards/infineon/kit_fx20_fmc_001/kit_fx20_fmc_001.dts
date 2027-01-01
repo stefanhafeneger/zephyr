@@ -64,11 +64,12 @@
 		channel = <0>;
 	};
 
+	/* Not 2: the SuperSpeed driver's timer uses that one, with TCPWM counter 1 */
 	i2c2_clk: i2c2-clk {
 		compatible = "infineon,peri-div";
 		#clock-cells = <0>;
 		div-type = <0>; /* 8-bit */
-		channel = <2>;
+		channel = <1>;
 	};
 
 	i2c3_clk: i2c3-clk {
