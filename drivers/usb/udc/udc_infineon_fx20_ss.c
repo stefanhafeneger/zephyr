@@ -618,7 +618,7 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		/* Full: go on, if the buffer and the transfer have room */
 		if (size == ep->len) {
 			more = control ? buf->len < data->ctrl_len && net_buf_tailroom(buf) > 0U
-				       : !is_iso(cfg) && net_buf_tailroom(buf) >= cfg->mps;
+				       : !is_iso(cfg) && net_buf_tailroom(buf) > 0U;
 		}
 	}
 

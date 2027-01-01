@@ -551,8 +551,12 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 	} else {
 		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
 		net_buf_add(buf, ep->len);
-		if (!is_iso(cfg) && net_buf_tailroom(buf) >= cfg->mps) {
-			/* The transfer was cut off at MAX_PACKETS: go on */
+		if (!is_iso(cfg) && net_buf_tailroom(buf) > 0U) {
+			/*
+			 * Only full packets so far: go on, also when less than
+			 * a packet of room is left, as a buffer need not be a
+			 * multiple of the packet size.
+			 */
 			udc_ep_set_busy(cfg, false);
 			ep_next(dev, cfg);
 			return;
