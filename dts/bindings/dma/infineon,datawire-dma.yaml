@@ -26,6 +26,13 @@ properties:
   "#dma-cells":
     const: 1
 
+  infineon,sw-trigger-lines:
+    type: array
+    description: |
+      For chips whose channels have no software trigger register: the trigger
+      multiplexer line of channel 0, and how many channels, counted from 0,
+      have such a line. Only those can then be started by software.
+
   enable-chaining:
     type: boolean
     description: |

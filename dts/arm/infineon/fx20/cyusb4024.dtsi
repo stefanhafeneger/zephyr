@@ -65,6 +65,32 @@
 			status = "disabled";
 		};
 
+		dma0: dma-controller@40280000 {
+			compatible = "infineon,datawire-dma";
+			reg = <0x40280000 0x10000>;
+			interrupts = <66 6>, <67 6>, <68 6>, <69 6>, <70 6>, <71 6>, <72 6>, <73 6>,
+				     <74 6>, <75 6>, <76 6>, <77 6>, <78 6>, <79 6>, <80 6>, <81 6>;
+			dma-channels = <24>;
+			dma-channel-mask = <0xffff00>; /* 0-7 serve USB */
+			/* TRIG_OUT_MUX_0_PDMA0_TR_IN0; no TR_CMD on this chip */
+			infineon,sw-trigger-lines = <0x40000000 16>;
+			#dma-cells = <1>;
+			status = "disabled";
+		};
+
+		dma1: dma-controller@40290000 {
+			compatible = "infineon,datawire-dma";
+			reg = <0x40290000 0x10000>;
+			interrupts = <90 6>, <91 6>, <92 6>, <93 6>, <94 6>, <95 6>, <96 6>, <97 6>,
+				     <98 6>, <99 6>, <100 6>, <101 6>, <102 6>, <103 6>, <104 6>, <105 6>;
+			dma-channels = <24>;
+			dma-channel-mask = <0xffff00>; /* 0-7 serve USB */
+			/* TRIG_OUT_MUX_1_PDMA1_TR_IN0; no TR_CMD on this chip */
+			infineon,sw-trigger-lines = <0x40000100 16>;
+			#dma-cells = <1>;
+			status = "disabled";
+		};
+
 		pinctrl: pinctrl@40300000 {
 			compatible = "infineon,pinctrl";
 			reg = <0x40300000 0x20000>;

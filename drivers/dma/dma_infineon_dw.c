@@ -15,6 +15,8 @@
 #include <zephyr/pm/device.h>
 #include <zephyr/sys/sys_io.h>
 
+#include "dma_infineon_dw_trig.h"
+
 LOG_MODULE_REGISTER(dma_ifx_dw, CONFIG_DMA_LOG_LEVEL);
 
 #define DW_CTL          0x0000U
@@ -92,8 +94,12 @@ struct ifx_dw_dma_config {
 	mm_reg_t base;
 	void (*irq_configure)(void);
 	struct ifx_dw_dma_descr (*descr)[CONFIG_DMA_INFINEON_DESCRIPTOR_COUNT];
-	uint16_t irq;
+	uint16_t irq; /* of channel first_channel */
 	uint8_t num_channels;
+	uint8_t first_channel; /* those below are not the driver's */
+	/* Without TR_CMD: the multiplexer lines that trigger the first channels */
+	uint32_t sw_trig_line;
+	uint8_t sw_trig_channels;
 	bool enable_chaining;
 };
 
@@ -156,7 +162,7 @@ static int ifx_dw_dma_config(const struct device *dev, uint32_t channel, struct 
 	uint32_t dst_incr;
 	mm_reg_t ch_base;
 
-	if (channel >= config->num_channels) {
+	if ((channel < config->first_channel) || (channel >= config->num_channels)) {
 		return -EINVAL;
 	}
 
@@ -196,6 +202,12 @@ static int ifx_dw_dma_config(const struct device *dev, uint32_t channel, struct 
 	ch->sw_triggered =
 		(cfg->channel_direction == MEMORY_TO_MEMORY) || (cfg->source_handshake != 0U);
 	ch->prio = (uint8_t)prio;
+
+	if (ch->sw_triggered && (config->sw_trig_channels != 0U) &&
+	    (channel >= config->sw_trig_channels)) {
+		LOG_ERR("Channel %u has no software trigger", channel);
+		return -ENOTSUP;
+	}
 
 	ctl = FIELD_PREP(DW_DESCR_INTR_TYPE,
 			 ((cfg->complete_callback_en != 0U) || config->enable_chaining)
@@ -257,7 +269,7 @@ static int ifx_dw_dma_config(const struct device *dev, uint32_t channel, struct 
 	sys_write32(DW_CH_CTL_PRIO(prio), ch_base + DW_CH_CTL);
 	sys_write32(DW_CH_INTR_CH, ch_base + DW_CH_INTR_MASK);
 
-	irq_enable(config->irq + channel * DW_IRQ_STEP);
+	irq_enable(config->irq + (channel - config->first_channel) * DW_IRQ_STEP);
 
 	return 0;
 }
@@ -268,7 +280,7 @@ static int ifx_dw_dma_start(const struct device *dev, uint32_t channel)
 	const struct ifx_dw_dma_channel *ch = (struct ifx_dw_dma_channel *)dev->data + channel;
 	mm_reg_t ch_base = config->base + DW_CH(channel);
 
-	if (channel >= config->num_channels) {
+	if ((channel < config->first_channel) || (channel >= config->num_channels)) {
 		return -EINVAL;
 	}
 
@@ -276,9 +288,15 @@ static int ifx_dw_dma_start(const struct device *dev, uint32_t channel)
 
 	sys_write32(DW_CH_CTL_PRIO(ch->prio) | DW_CH_CTL_ENABLED, ch_base + DW_CH_CTL);
 
-	if (ch->sw_triggered) {
-		sys_write32(DW_CH_TR_CMD_ACTIVATE, ch_base + DW_CH_TR_CMD);
+	if (!ch->sw_triggered) {
+		return 0;
 	}
+
+	if (config->sw_trig_channels != 0U) {
+		return ifx_dw_dma_mux_trigger(config->sw_trig_line + channel);
+	}
+
+	sys_write32(DW_CH_TR_CMD_ACTIVATE, ch_base + DW_CH_TR_CMD);
 
 	return 0;
 }
@@ -288,7 +306,7 @@ static int ifx_dw_dma_stop(const struct device *dev, uint32_t channel)
 	const struct ifx_dw_dma_config *config = dev->config;
 	const struct ifx_dw_dma_channel *ch = (struct ifx_dw_dma_channel *)dev->data + channel;
 
-	if (channel >= config->num_channels) {
+	if ((channel < config->first_channel) || (channel >= config->num_channels)) {
 		return -EINVAL;
 	}
 
@@ -308,7 +326,7 @@ static int ifx_dw_dma_reload(const struct device *dev, uint32_t channel, uint32_
 	uint32_t burst = 0U;
 	uint32_t count;
 
-	if (channel >= config->num_channels) {
+	if ((channel < config->first_channel) || (channel >= config->num_channels)) {
 		return -EINVAL;
 	}
 
@@ -357,7 +375,8 @@ static int ifx_dw_dma_get_status(const struct device *dev, uint32_t channel,
 	uint32_t done = 0U;
 	uint32_t idx;
 
-	if ((channel >= config->num_channels) || (stat == NULL)) {
+	if ((channel < config->first_channel) || (channel >= config->num_channels) ||
+	    (stat == NULL)) {
 		return -EINVAL;
 	}
 
@@ -443,7 +462,7 @@ static int ifx_dw_dma_pm_action(const struct device *dev, enum pm_device_action 
 
 	switch (action) {
 	case PM_DEVICE_ACTION_SUSPEND:
-		for (uint32_t ch = 0U; ch < config->num_channels; ch++) {
+		for (uint32_t ch = config->first_channel; ch < config->num_channels; ch++) {
 			if ((sys_read32(base + DW_CH(ch) + DW_CH_STATUS) & DW_CH_STATUS_PENDING) !=
 			    0U) {
 				return -EBUSY;
@@ -474,17 +493,30 @@ static DEVICE_API(dma, ifx_dw_dma_api) = {
 	.get_status = ifx_dw_dma_get_status,
 };
 
+/*
+ * With fewer interrupts than channels, they are those of the last channels, and
+ * the first ones are left alone, as dma-channel-mask then has to say
+ */
+#define IFX_DW_DMA_FIRST(n) (DT_INST_PROP(n, dma_channels) - DT_NUM_IRQS(DT_DRV_INST(n)))
+
+#define IFX_DW_DMA_SW_TRIG(n, i)                                                                   \
+	COND_CODE_1(DT_INST_NODE_HAS_PROP(n, infineon_sw_trigger_lines),                           \
+		    (DT_INST_PROP_BY_IDX(n, infineon_sw_trigger_lines, i)), (0))
+
 #define IFX_DW_DMA_IRQ_CHECK(i, n)                                                                 \
 	BUILD_ASSERT(DT_INST_IRQN_BY_IDX(n, i) == DT_INST_IRQN(n) + (i) * DW_IRQ_STEP,             \
 		     "channel interrupts must be consecutive on one interrupt line")
 
 #define IFX_DW_DMA_IRQ_CONNECT(i, n)                                                               \
 	IRQ_CONNECT(DT_INST_IRQN_BY_IDX(n, i), DT_INST_IRQ_BY_IDX(n, i, priority),                 \
-		    ifx_dw_dma_isr_##n, (const void *)(uintptr_t)i, 0)
+		    ifx_dw_dma_isr_##n, (const void *)(uintptr_t)(IFX_DW_DMA_FIRST(n) + i), 0)
 
 #define IFX_DW_DMA_INIT(n)                                                                         \
-	BUILD_ASSERT(DT_INST_PROP(n, dma_channels) == DT_NUM_IRQS(DT_DRV_INST(n)),                 \
-		     "dma-channels must match the number of interrupts");                          \
+	BUILD_ASSERT(DT_INST_PROP_OR(n, dma_channel_mask,					\
+				     BIT64_MASK(DT_INST_PROP(n, dma_channels))) ==		\
+			     (BIT64_MASK(DT_INST_PROP(n, dma_channels)) &			\
+			      ~BIT64_MASK(IFX_DW_DMA_FIRST(n))),				\
+		     "dma-channel-mask must name the channels with an interrupt");		\
 	LISTIFY(DT_NUM_IRQS(DT_DRV_INST(n)), IFX_DW_DMA_IRQ_CHECK, (;), n);                        \
                                                                                                    \
 	static void ifx_dw_dma_isr_##n(const void *arg)                                            \
@@ -507,6 +539,9 @@ static DEVICE_API(dma, ifx_dw_dma_api) = {
 		.descr = ifx_dw_dma_descr_##n,                                                     \
 		.irq = DT_INST_IRQN(n),                                                            \
 		.num_channels = DT_INST_PROP(n, dma_channels),                                     \
+		.first_channel = IFX_DW_DMA_FIRST(n),                                              \
+		.sw_trig_line = IFX_DW_DMA_SW_TRIG(n, 0),                                          \
+		.sw_trig_channels = IFX_DW_DMA_SW_TRIG(n, 1),                                      \
 		.enable_chaining = DT_INST_PROP(n, enable_chaining),                               \
 	};                                                                                         \
                                                                                                    \
