@@ -148,6 +148,8 @@ static void ep_stop(const struct device *dev, const uint8_t addr)
 	const unsigned int idx = USB_EP_GET_IDX(addr);
 	unsigned int key;
 
+	ep->zlp = false;
+
 	if (data->speed_ss) {
 		fx20_ss_ep_stop(dev, addr);
 		return;
@@ -442,6 +444,18 @@ static void ep_out_pending(const struct device *dev, const unsigned int idx)
 }
 
 /* Start the next queued transfer, if the endpoint is free */
+/*
+ * The transfer is done, and the next one may follow, only when the packet is
+ * reported sent: see in_zlp_sent().
+ */
+static void send_zlp(const struct device *dev, const uint8_t addr)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	fx20_ep_state(dev, addr)->zlp = true;
+	(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, USB_EP_GET_IDX(addr));
+}
+
 static void ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
@@ -466,9 +480,9 @@ static void ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 			ep->len = MIN(buf->len, max);
 			if (ep->len == 0U) {
 				udc_ep_buf_clear_zlp(buf);
-				(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, idx);
-				fx20_ep_complete(dev, cfg);
-				continue;
+				udc_ep_set_busy(cfg, true);
+				send_zlp(dev, cfg->addr);
+				return;
 			}
 			udc_ep_set_busy(cfg, true);
 			if (is_intr(cfg) && !atomic_test_bit(&data->counting, idx)) {
@@ -521,7 +535,8 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		}
 		if (udc_ep_buf_has_zlp(buf)) {
 			udc_ep_buf_clear_zlp(buf);
-			(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, idx);
+			send_zlp(dev, addr);
+			return;
 		}
 		/*
 		 * It is in the endpoint memory now. That is enough for bulk and
@@ -529,7 +544,7 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		 * interrupt transfer is done only when the host has it, as its
 		 * sender paces itself by that.
 		 */
-		if (in_left(data, idx) != 0U) {
+		if (is_intr(cfg) && in_left(data, idx) != 0U) {
 			return;
 		}
 		atomic_clear_bit(&data->counting, idx);
@@ -574,14 +589,21 @@ static void ep_out_short(const struct device *dev, const unsigned int idx, const
 
 /* Bus events */
 
-static void report_reset(const struct device *dev)
+/*
+ * The reset interrupt fires for as long as the host holds the bus in reset,
+ * unless a Hi-Speed handshake ends that: thousands of times at full speed. It
+ * stays off from the first one until the host talks, and this turns it on.
+ */
+static void reset_intr_on(struct udc_fx20_data *data)
 {
-	struct udc_fx20_data *data = udc_get_private(dev);
+	USBHSDEV_Type *regs = data->cal.pCalBase;
+	const unsigned int key = irq_lock();
 
-	if (data->reset_pending) {
-		data->reset_pending = false;
-		udc_submit_event(dev, UDC_EVT_RESET, 0);
+	if ((regs->DEV_CTL_INTR_MASK & USBHSDEV_DEV_CTL_INTR_URESET) == 0U) {
+		regs->DEV_CTL_INTR = USBHSDEV_DEV_CTL_INTR_URESET;
+		regs->DEV_CTL_INTR_MASK |= USBHSDEV_DEV_CTL_INTR_URESET;
 	}
+	irq_unlock(key);
 }
 
 static void handle_bus_reset(const struct device *dev)
@@ -593,6 +615,7 @@ static void handle_bus_reset(const struct device *dev)
 		.valid = true,
 		.maxPktSize = EP0_MPS,
 	};
+	unsigned int key;
 
 	if (udc_is_suspended(dev)) {
 		udc_set_suspended(dev, false);
@@ -617,13 +640,19 @@ static void handle_bus_reset(const struct device *dev)
 	data->speed_hs = false;
 	data->speed_ss = false;
 	data->addr_pending = false;
-	/*
-	 * The stack picks its descriptors by the speed it reads at the reset
-	 * event, and the Hi-Speed handshake comes after the reset: report it
-	 * then, or at the first SETUP when the host stays at full speed.
-	 */
-	data->reset_pending = true;
+	/* HandleReset turns the reset interrupt on again: see reset_intr_on() */
+	key = irq_lock();
 	(void)Cy_USBHS_Cal_HandleReset(&data->cal);
+	data->cal.pCalBase->DEV_CTL_INTR_MASK &= ~USBHSDEV_DEV_CTL_INTR_URESET;
+	irq_unlock(key);
+
+	/*
+	 * Tell the stack now, as a full speed reset: it takes finished
+	 * transfers, a SETUP packet among them, ahead of other events, and a
+	 * reset told along with SET_ADDRESS would undo the address. A Hi-Speed
+	 * handshake tells it again, as the speed decides the descriptors.
+	 */
+	(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
 }
 
 /*
@@ -643,11 +672,11 @@ static void handle_set_address(const struct device *dev)
 		addr = fx20_ss_address(dev);
 	} else {
 		(void)Cy_USBHS_Cal_GetDevAddress(&data->cal, &addr);
+		reset_intr_on(data);
 	}
 	LOG_DBG("address %u", addr);
 	set_addr.wValue = sys_cpu_to_le16(addr);
 
-	report_reset(dev);
 	k_sem_reset(&data->addr_sem);
 	data->addr_pending = true;
 	udc_setup_received(dev, &set_addr);
@@ -667,9 +696,9 @@ void fx20_handle_setup(const struct device *dev, const uint32_t dat[2])
 	sys_put_le32(dat[0], &setup[0]);
 	sys_put_le32(dat[1], &setup[4]);
 
-	report_reset(dev);
 	/* The controller does not end a stall of endpoint 0 by itself */
 	if (!data->speed_ss) {
+		reset_intr_on(data);
 		(void)Cy_USBHS_Cal_EndpSetClearStall(&data->cal, 0U, CY_USB_ENDP_DIR_IN, false);
 		fx20_ss_usb2_setup(dev);
 	}
@@ -695,9 +724,26 @@ static void in_sent(const struct device *dev, const unsigned int idx)
 	struct net_buf *buf = udc_buf_peek(cfg);
 
 	/* Else this is late, or the message of the DMA is still to come */
-	if (buf == NULL || buf->len > 0U || !udc_ep_is_busy(cfg) || in_left(data, idx) != 0U) {
+	if (buf == NULL || buf->len > 0U || !udc_ep_is_busy(cfg) || in_left(data, idx) != 0U ||
+	    fx20_ep_state(dev, USB_EP_DIR_IN | idx)->zlp) {
 		return;
 	}
+	fx20_ep_complete(dev, cfg);
+	ep_next(dev, cfg);
+}
+
+/* A zero-length packet has gone out: its transfer is done */
+static void in_zlp_sent(const struct device *dev, const unsigned int idx)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, USB_EP_DIR_IN | idx);
+	struct fx20_ep *ep = fx20_ep_state(dev, USB_EP_DIR_IN | idx);
+
+	if (!ep->zlp) {
+		return;
+	}
+	ep->zlp = false;
+	atomic_clear_bit(&data->counting, idx);
 	fx20_ep_complete(dev, cfg);
 	ep_next(dev, cfg);
 }
@@ -749,7 +795,8 @@ static void udc_fx20_thread(void *p1, void *p2, void *p3)
 			break;
 		case CY_USB_CAL_MSG_HSGRANT:
 			data->speed_hs = true;
-			report_reset(dev);
+			reset_intr_on(data);
+			(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
 			break;
 		case CY_USB_CAL_MSG_SUDAV:
 			fx20_handle_setup(dev, msg.data);
@@ -778,6 +825,11 @@ static void udc_fx20_thread(void *p1, void *p2, void *p3)
 			break;
 		case MSG_SENT:
 			in_sent(dev, msg.data[0]);
+			break;
+		case CY_USB_CAL_MSG_IN_ZLP:
+			if (!data->speed_ss) {
+				in_zlp_sent(dev, msg.data[0] & ~CY_USBD_ENDP_DIR_MASK);
+			}
 			break;
 		case MSG_DMA:
 			handle_dma(dev, msg.data);
@@ -1017,6 +1069,9 @@ void fx20_hs_connect(const struct device *dev)
 	irq_enable(DT_INST_IRQN(0));
 	/* No L1 sleep: it is not handled */
 	(void)Cy_USBHS_Cal_LpmSetClearNYET(&data->cal, true);
+	/* Without Hi-Speed in the capabilities the controller must not chirp */
+	(void)Cy_USBHS_Cal_SetControllerSpeed(&data->cal, udc_caps(dev).hs ? CY_USBD_USB_DEV_HS
+									   : CY_USBD_USB_DEV_FS);
 	(void)Cy_USBHS_Cal_ClearAllDevCtrlIntr(&data->cal);
 	(void)Cy_USBHS_Cal_EnableReqDevCtrlIntr(&data->cal);
 	(void)Cy_USBHS_Cal_EnableCtrlSlpIntr(&data->cal);
@@ -1234,7 +1289,8 @@ static int udc_fx20_preinit(const struct device *dev)
 	k_msgq_init(&data->msgq, data->msgq_buf, sizeof(struct fx20_msg),
 		    sizeof(data->msgq_buf) / sizeof(struct fx20_msg));
 
-	udc->caps.hs = true;
+	/* The index in the binding's list: low, full, high, super, super+ */
+	udc->caps.hs = DT_INST_ENUM_IDX_OR(0, maximum_speed, 4) >= 2;
 	udc->caps.ss = IS_ENABLED(CONFIG_UDC_INFINEON_FX20_SUPERSPEED) &&
 		       DT_INST_ENUM_IDX_OR(0, maximum_speed, 4) >= 3;
 	udc->caps.ssp = udc->caps.ss && DT_INST_ENUM_IDX_OR(0, maximum_speed, 4) >= 4;

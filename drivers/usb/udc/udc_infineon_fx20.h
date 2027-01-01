@@ -62,6 +62,7 @@ struct fx20_ep {
 	cy_stc_app_endp_dma_set_t dma;
 	uint32_t len; /* bytes of the running transfer */
 	bool direct;  /* SuperSpeed: the DMA works in the stack's buffer */
+	bool zlp;     /* Hi-Speed IN: a zero-length packet is on its way */
 	/* SuperSpeed bulk streams: a socket carrying one has its own state */
 	uint8_t stream; /* 0 for none */
 	uint8_t owner;  /* the endpoint's address */
@@ -119,7 +120,6 @@ struct udc_fx20_data {
 	bool speed_hs;
 	bool vbus;          /* the host's power, as last told to the stack */
 	bool speed_ss;      /* the SuperSpeed link is the one in use */
-	bool reset_pending; /* bus reset not yet told to the stack */
 	bool addr_pending;  /* status stage of SET_ADDRESS not yet seen */
 };
 

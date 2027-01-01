@@ -1055,7 +1055,6 @@ static void bus_reset(const struct device *dev)
 	 * a SETUP packet among them, ahead of other events, so a reset reported
 	 * together with SET_ADDRESS would undo the address.
 	 */
-	data->reset_pending = false;
 	(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
 }
 
