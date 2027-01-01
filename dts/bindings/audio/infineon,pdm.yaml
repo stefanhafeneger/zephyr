@@ -14,12 +14,15 @@ properties:
     required: true
 
   clocks:
-    required: true
+    description: |
+      Peripheral clock divider. Not used on the FX20, whose PDM interface
+      clock is CLK_HF3.
 
   clk-dst:
     type: int
-    required: true
-    description: Peripheral clock destination ID for this PDM instance
+    description: |
+      Peripheral clock destination ID for this PDM instance. Not used on the
+      FX20.
 
   interrupts:
     required: true

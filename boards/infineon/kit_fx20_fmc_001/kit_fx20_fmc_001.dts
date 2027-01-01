@@ -292,6 +292,25 @@ spi6: &scb6_spi {
 	status = "okay";
 };
 
+/*
+ * PDM microphones: clock on P4.1, data on P4.2. The board has none, so pdm0
+ * is left disabled for an application with one connected.
+ */
+&p4_1_pdm0_clk0 {
+	drive-push-pull;
+};
+
+&p4_2_pdm0_data0 {
+	input-enable;
+};
+
+&pdm0 {
+	pinctrl-0 = <&p4_1_pdm0_clk0 &p4_2_pdm0_data0>;
+	pinctrl-names = "default";
+	dmas = <&dma1 20>;
+	dma-names = "rx";
+};
+
 &tcpwm0_0 {
 	status = "okay";
 };

@@ -27,7 +27,18 @@ LOG_MODULE_REGISTER(dmic_infineon, CONFIG_AUDIO_DMIC_LOG_LEVEL);
 
 #define PDM_PCM_ERR_INTERRUPT_MASK (CY_PDM_PCM_INTR_MASK & ~CY_PDM_PCM_INTR_RX_TRIGGER)
 /* There are 6 PDM channels on the device */
-#define PDM_PCM_MAX_CHANNELS       (6U)
+#if defined(CONFIG_SOC_SERIES_FX20)
+/*
+ * Two channels, whose FIFO levels reach one DMA channel each: the transfer
+ * runs on channel 0's, which is wired to DMA1 channel 20. The interface
+ * clock is CLK_HF3, which the SoC code sets up.
+ */
+#define PDM_PCM_MAX_CHANNELS       2
+#define FX20_PDM_CLK_HF            3U
+#define FX20_PDM_RX0_DMA_CHANNEL   20U
+#else
+#define PDM_PCM_MAX_CHANNELS       6
+#endif
 /* The hardware FIFO for each channel has 64 entries. Set the trigger threshold to
  * half the maximum FIFO size in order to reduce the chance of an overflow
  */
@@ -349,8 +360,12 @@ static int ifx_dmic_configure(const struct device *dev, struct dmic_cfg *cfg)
 	}
 
 	/* calculate the clock divider needed to produce the desired sample rate */
+#if defined(CONFIG_SOC_SERIES_FX20)
+	uint32_t peri_freq = Cy_SysClk_ClkHfGetFrequency(FX20_PDM_CLK_HF);
+#else
 	uint32_t peri_freq =
 		ifx_cat1_utils_peri_pclk_get_frequency(PCLK_PDM0_CLK_IF_SRSS, &data->clock);
+#endif
 
 	/* The PDM clock to PCM sample rate ratio (oversampling) is determined by the
 	 * CIC, FIR0, and FIR1 decimation configured for the first requested channel.
@@ -473,6 +488,11 @@ static int ifx_dmic_configure(const struct device *dev, struct dmic_cfg *cfg)
 	if (channel->act_num_chan != channel->req_num_chan) {
 		LOG_ERR("Unable to configure all requested channels");
 		return -EIO;
+	}
+
+	if (IS_ENABLED(CONFIG_SOC_SERIES_FX20) && (data->configured_pdm_channels & BIT(0)) == 0U) {
+		LOG_ERR("PDM channel 0 triggers the DMA and must be among the channels");
+		return -ENOTSUP;
 	}
 
 	/* Set up a DMA block configuration for each actual channel */
@@ -616,7 +636,9 @@ static int dmic_init(const struct device *dev)
 	const struct ifx_dmic_config *const config = dev->config;
 	struct dma_channel *dma_ch = &data->dma_rx;
 	int ret = 0;
+#if !defined(CONFIG_SOC_SERIES_FX20)
 	cy_rslt_t status;
+#endif
 
 	/* Configure dt provided device signals when available */
 	ret = pinctrl_apply_state(config->pcfg, PINCTRL_STATE_DEFAULT);
@@ -624,11 +646,13 @@ static int dmic_init(const struct device *dev)
 		return ret;
 	}
 
+#if !defined(CONFIG_SOC_SERIES_FX20)
 	/* Connect PDM to the configured peripheral clock */
 	status = ifx_cat1_utils_peri_pclk_assign_divider(config->clk_dst, &data->clock);
 	if (status != CY_RSLT_SUCCESS) {
 		return -EIO;
 	}
+#endif
 
 	/* Apply initial DMA controller configuration */
 	if (!device_is_ready(dma_ch->dev_dma)) {
@@ -647,12 +671,20 @@ static int dmic_init(const struct device *dev)
 	}
 	Cy_PDM_PCM_DeInit(config->reg_addr);
 
+#if defined(CONFIG_SOC_SERIES_FX20)
+	if (data->dma_rx.channel_num != FX20_PDM_RX0_DMA_CHANNEL) {
+		LOG_ERR("PDM channel 0 is wired to DMA1 channel %u", FX20_PDM_RX0_DMA_CHANNEL);
+		return -EINVAL;
+	}
+	Cy_TrigMux_Select(TRIG_OUT_1TO1_3_PDM_RX0_TO_PDMA1_TR_IN20, false, TRIGGER_TYPE_LEVEL);
+#else
 	/* connect unified PDM trigger to the DMA channel. This trigger will activate
 	 * when all configured PDM channels have met their FIFO trigger threshold
 	 */
 	Cy_TrigMux_Connect(PERI_0_TRIG_IN_MUX_0_PDM_RX_REQ_ALL,
 			   PERI_0_TRIG_OUT_MUX_0_PDMA0_TR_IN0 + data->dma_rx.channel_num, false,
 			   TRIGGER_TYPE_EDGE);
+#endif
 
 	/* connect channel interrupts */
 	config->irq_config_func(dev);
@@ -761,22 +793,22 @@ static void dmic_ch1_isr(const struct device *dev)
 	dmic_isr(dev, 1);
 }
 
-static void dmic_ch2_isr(const struct device *dev)
+static void __maybe_unused dmic_ch2_isr(const struct device *dev)
 {
 	dmic_isr(dev, 2);
 }
 
-static void dmic_ch3_isr(const struct device *dev)
+static void __maybe_unused dmic_ch3_isr(const struct device *dev)
 {
 	dmic_isr(dev, 3);
 }
 
-static void dmic_ch4_isr(const struct device *dev)
+static void __maybe_unused dmic_ch4_isr(const struct device *dev)
 {
 	dmic_isr(dev, 4);
 }
 
-static void dmic_ch5_isr(const struct device *dev)
+static void __maybe_unused dmic_ch5_isr(const struct device *dev)
 {
 	dmic_isr(dev, 5);
 }
@@ -787,6 +819,9 @@ static DEVICE_API(dmic, dmic_ops) = {
 	.read = ifx_dmic_read,
 };
 
+#if defined(CONFIG_SOC_SERIES_FX20)
+#define DMIC_PERI_CLOCK_INFO(n)
+#else
 #define DMIC_PERI_CLOCK_INFO(n)                                                                    \
 	.clock = {                                                                                 \
 		.block = IFX_CAT1_PERIPHERAL_GROUP_ADJUST(                                         \
@@ -795,6 +830,7 @@ static DEVICE_API(dmic, dmic_ops) = {
 			DT_INST_PROP_BY_PHANDLE(n, clocks, div_type)),                             \
 		.channel = DT_INST_PROP_BY_PHANDLE(n, clocks, channel),                            \
 	},
+#endif
 
 #define DMIC_DMA_CHANNEL_INIT(index)                                                               \
 	.dev_dma = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(index, rx)),                            \
@@ -839,28 +875,17 @@ static DEVICE_API(dmic, dmic_ops) = {
 #define PDM_PCM_CHANNEL_CONFIG(index)                                                              \
 	.pdm_pcm_ch_cfg = {DT_FOREACH_CHILD_STATUS_OKAY(DT_DRV_INST(index), PDM_PCM_CH_INIT)},
 
+#define PDM_IRQ_CONNECT(ch, index)                                                                 \
+	IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, ch, irq), DT_INST_IRQ_BY_IDX(index, ch, priority),   \
+		    dmic_ch##ch##_isr, DEVICE_DT_INST_GET(index), 0);
+
+#define PDM_IRQ_NUM(ch, index) DT_INST_IRQ_BY_IDX(index, ch, irq)
+
 #define IFX_DMIC_INIT(index)                                                                       \
                                                                                                    \
 	static void dmic_irq_config_func_##index(const struct device *dev)                         \
 	{                                                                                          \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 0, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 0, priority), dmic_ch0_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 1, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 1, priority), dmic_ch1_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 2, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 2, priority), dmic_ch2_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 3, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 3, priority), dmic_ch3_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 4, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 4, priority), dmic_ch4_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
-		IRQ_CONNECT(DT_INST_IRQ_BY_IDX(index, 5, irq),                                     \
-			    DT_INST_IRQ_BY_IDX(index, 5, priority), dmic_ch5_isr,                  \
-			    DEVICE_DT_INST_GET(index), 0);                                         \
+		LISTIFY(PDM_PCM_MAX_CHANNELS, PDM_IRQ_CONNECT, (), index)                          \
 	}                                                                                          \
                                                                                                    \
 	K_MSGQ_DEFINE_STATIC_TYPE(dmic_msgq##index, void *, CONFIG_DMIC_INFINEON_QUEUE_SIZE);      \
@@ -870,11 +895,8 @@ static DEVICE_API(dmic, dmic_ops) = {
 	static struct ifx_dmic_config dmic_config_##index = {                                      \
 		.reg_addr = (PDM_Type *)DT_INST_REG_ADDR(index),                                   \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(index),                                     \
-		.clk_dst = DT_INST_PROP(index, clk_dst),                                           \
-		.irq_nums = {DT_INST_IRQ_BY_IDX(index, 0, irq), DT_INST_IRQ_BY_IDX(index, 1, irq), \
-			     DT_INST_IRQ_BY_IDX(index, 2, irq), DT_INST_IRQ_BY_IDX(index, 3, irq), \
-			     DT_INST_IRQ_BY_IDX(index, 4, irq),                                    \
-			     DT_INST_IRQ_BY_IDX(index, 5, irq)},                                   \
+		.clk_dst = DT_INST_PROP_OR(index, clk_dst, 0),                                     \
+		.irq_nums = {LISTIFY(PDM_PCM_MAX_CHANNELS, PDM_IRQ_NUM, (,), index)},              \
 		.irq_config_func = dmic_irq_config_func_##index,                                   \
 	};                                                                                         \
                                                                                                    \

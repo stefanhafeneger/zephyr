@@ -104,6 +104,27 @@
 			status = "disabled";
 		};
 
+		pdm0: pdm@40320000 {
+			compatible = "infineon,pdm";
+			reg = <0x40320000 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			interrupts = <133 6>, <134 6>;
+			status = "disabled";
+
+			pdm0_ch0: channel@40328000 {
+				reg = <0x40328000 0x100>;
+				channel = <0>;
+				status = "disabled";
+			};
+
+			pdm0_ch1: channel@40328100 {
+				reg = <0x40328100 0x100>;
+				channel = <1>;
+				status = "disabled";
+			};
+		};
+
 		canfd0: canfd@40580000 {
 			compatible = "infineon,canfd-controller";
 			reg = <0x40580000 0x1088>, <0x40590000 0x1000>;
