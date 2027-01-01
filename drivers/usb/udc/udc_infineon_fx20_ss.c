@@ -912,6 +912,102 @@ uint8_t fx20_ss_address(const struct device *dev)
 
 /* The link */
 
+/*
+ * The host's requests for U1 and U2 are rejected unless the policy says to
+ * accept them. The controller layer sets both to reject at each control
+ * transfer and after each entry, so the policy is applied again afterwards.
+ * While the host sends Force_LinkPM_Accept, the controller layer accepts both.
+ */
+static void link_policy_apply(struct udc_fx20_data *data)
+{
+	uint32_t val;
+
+	if (!data->speed_ss || data->ss.forceLPMAccept) {
+		return;
+	}
+
+	val = data->u1_policy == UDC_SS_LINK_POLICY_ACCEPT
+		      ? USB32DEV_LNK_DEVICE_POWER_CONTROL_YES_U1_Msk
+		      : USB32DEV_LNK_DEVICE_POWER_CONTROL_NO_U1_Msk;
+	val |= data->u2_policy == UDC_SS_LINK_POLICY_ACCEPT
+		       ? USB32DEV_LNK_DEVICE_POWER_CONTROL_YES_U2_Msk
+		       : USB32DEV_LNK_DEVICE_POWER_CONTROL_NO_U2_Msk;
+	data->ss.pLinkBase->LNK_DEVICE_POWER_CONTROL = val;
+}
+
+/* Told from a work item, so that a busy link cannot fill the stack's queue */
+static void link_work(struct k_work *work)
+{
+	struct udc_fx20_data *data = CONTAINER_OF(work, struct udc_fx20_data, link_work);
+	uint8_t state;
+
+	switch (data->ss.lastLinkState) {
+	case CY_USBSS_LNK_STATE_U0:
+		state = UDC_SS_LINK_U0;
+		break;
+	case CY_USBSS_LNK_STATE_U1:
+		state = UDC_SS_LINK_U1;
+		break;
+	case CY_USBSS_LNK_STATE_U2:
+		state = UDC_SS_LINK_U2;
+		break;
+	default:
+		return;
+	}
+
+	if (data->speed_ss && state != data->ss_link) {
+		data->ss_link = state;
+		(void)udc_submit_event(data->dev, UDC_EVT_SS_LINK_STATE, state);
+	}
+}
+
+int fx20_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+			const enum udc_ss_link_policy u2)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	unsigned int key = irq_lock();
+
+	data->u1_policy = u1;
+	data->u2_policy = u2;
+	link_policy_apply(data);
+	irq_unlock(key);
+
+	return 0;
+}
+
+int fx20_ss_link_request(const struct device *dev, const enum udc_ss_link_state state)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	static const cy_en_usbss_lnk_power_mode_t mode[] = {
+		[UDC_SS_LINK_U0] = CY_USBSS_LPM_U0,
+		[UDC_SS_LINK_U1] = CY_USBSS_LPM_U1,
+		[UDC_SS_LINK_U2] = CY_USBSS_LPM_U2,
+	};
+	unsigned int key;
+	uint32_t now;
+	int ret = 0;
+
+	if (!data->speed_ss) {
+		return -EPERM;
+	}
+
+	key = irq_lock();
+	now = data->ss.pLinkBase->LNK_LTSSM_STATE & USB32DEV_LNK_LTSSM_STATE_LTSSM_STATE_Msk;
+	/* Out of U1 or U2 to U0, or from U0 into one of them */
+	if (state == UDC_SS_LINK_U0 && now == CY_USBSS_LNK_STATE_U0) {
+		ret = 0;
+	} else if ((state == UDC_SS_LINK_U0
+			    ? (now != CY_USBSS_LNK_STATE_U1 && now != CY_USBSS_LNK_STATE_U2)
+			    : now != CY_USBSS_LNK_STATE_U0) ||
+		   Cy_USBSS_Cal_SetLinkPowerState(&data->ss, mode[state]) !=
+			   CY_USB_CAL_STATUS_SUCCESS) {
+		ret = -EBUSY;
+	}
+	irq_unlock(key);
+
+	return ret;
+}
+
 static void bus_reset(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
@@ -952,6 +1048,8 @@ static void bus_reset(const struct device *dev)
 	data->speed_ss = true;
 	data->speed_hs = false;
 	data->addr_pending = false;
+	data->ss_link = UDC_SS_LINK_U0;
+	link_policy_apply(data);
 	/*
 	 * Told at once: the speed is known. The stack handles finished transfers,
 	 * a SETUP packet among them, ahead of other events, so a reset reported
@@ -1122,6 +1220,9 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 	case CY_USB_CAL_MSG_PROT_SUTOK:
 		fx20_handle_setup(dev, msg->data);
 		break;
+	case CY_USB_CAL_MSG_STATUS_STAGE:
+		link_policy_apply(data);
+		break;
 	case CY_USBSS_CAL_MSG_PORT_CONFIGURED:
 		data->ss_fails = 0U;
 		/* As USBFXStack: the adapter sends slower at 5 Gbps per lane */
@@ -1176,6 +1277,14 @@ static void link_isr(const struct device *dev)
 	struct udc_fx20_data *data = udc_get_private(dev);
 
 	(void)Cy_USBSS_Cal_IntrHandler(&data->ss);
+
+	if (data->ss.lastLinkState != data->link_seen) {
+		data->link_seen = data->ss.lastLinkState;
+		if (data->link_seen == CY_USBSS_LNK_STATE_U0) {
+			link_policy_apply(data);
+		}
+		k_work_submit(&data->link_work);
+	}
 }
 
 static void wakeup_isr(const struct device *dev)
@@ -1247,6 +1356,7 @@ int fx20_ss_init(const struct device *dev)
 
 	irq_config();
 	k_timer_init(&data->ss_timer, try_timer, NULL);
+	k_work_init(&data->link_work, link_work);
 	k_timer_user_data_set(&data->ss_timer, (void *)dev);
 
 	return 0;

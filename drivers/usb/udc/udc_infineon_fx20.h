@@ -99,6 +99,11 @@ struct udc_fx20_data {
 	uint8_t ss_fails;    /* SuperSpeed attempts in a row that failed */
 	bool ss_retry;       /* try again at the next USB 2.0 bus reset */
 	struct k_timer ss_timer;
+	struct k_work link_work;
+	uint8_t u1_policy;  /* enum udc_ss_link_policy */
+	uint8_t u2_policy;
+	uint8_t ss_link;    /* enum udc_ss_link_state, as last told to the stack */
+	uint8_t link_seen;  /* the link's state, as the interrupt last saw it */
 #endif
 	struct fx20_ep ep[2][NUM_SCKS];
 	atomic_t counting; /* USB 2.0 IN endpoints whose bytes are being counted off */
@@ -175,6 +180,9 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 int fx20_ss_ep_disable(const struct device *dev, struct udc_ep_config *const cfg);
 int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, const bool halt);
 uint8_t fx20_ss_address(const struct device *dev);
+int fx20_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+			const enum udc_ss_link_policy u2);
+int fx20_ss_link_request(const struct device *dev, const enum udc_ss_link_state state);
 
 #else /* never called: speed_ss stays false */
 
@@ -233,6 +241,25 @@ static inline int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config
 				  const bool halt)
 {
 	return 0;
+}
+
+static inline int fx20_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
+				      const enum udc_ss_link_policy u2)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(u1);
+	ARG_UNUSED(u2);
+
+	return -ENOTSUP;
+}
+
+static inline int fx20_ss_link_request(const struct device *dev,
+				       const enum udc_ss_link_state state)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(state);
+
+	return -ENOTSUP;
 }
 
 static inline uint8_t fx20_ss_address(const struct device *dev)
