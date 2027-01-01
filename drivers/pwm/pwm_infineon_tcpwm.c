@@ -43,8 +43,18 @@
 
 LOG_MODULE_REGISTER(pwm_ifx_tcpwm, CONFIG_PWM_LOG_LEVEL);
 
+/* A counter's registers; CTRL is the first in both versions */
+#if (CY_IP_MXTCPWM_VERSION == 1U)
+typedef TCPWM_CNT_V1_Type ifx_tcpwm_cnt_t;
+/* Inverts both outputs; the bits that select the quadrature mode in other modes */
+#define IFX_TCPWM_CTRL_INVERT TCPWM_CNT_CTRL_QUADRATURE_MODE_Msk
+#else
+typedef TCPWM_GRP_CNT_Type ifx_tcpwm_cnt_t;
+#define IFX_TCPWM_CTRL_INVERT TCPWM_GRP_CNT_V2_CTRL_QUAD_ENCODING_MODE_Msk
+#endif
+
 struct ifx_tcpwm_pwm_config {
-	TCPWM_GRP_CNT_Type *reg_base;
+	ifx_tcpwm_cnt_t *reg_base;
 	const struct pinctrl_dev_config *pcfg;
 	bool resolution_32_bits;
 	uint32_t tcpwm_index;
@@ -100,8 +110,11 @@ static int ifx_tcpwm_pwm_init(const struct device *dev)
 		.countInput = CY_TCPWM_INPUT_1,
 		.enableCompareSwap = true,
 		.enablePeriodSwap = true,
+#if (CY_IP_MXTCPWM_VERSION >= 2U)
 		.line_out_sel = CY_TCPWM_OUTPUT_PWM_SIGNAL,
-		.linecompl_out_sel = CY_TCPWM_OUTPUT_INVERTED_PWM_SIGNAL};
+		.linecompl_out_sel = CY_TCPWM_OUTPUT_INVERTED_PWM_SIGNAL,
+#endif
+	};
 
 	ret = pinctrl_apply_state(config->pcfg, PINCTRL_STATE_DEFAULT);
 	if (ret < 0) {
@@ -140,7 +153,6 @@ static int ifx_tcpwm_pwm_set_cycles(const struct device *dev, uint32_t channel,
 	struct ifx_tcpwm_pwm_data *const data = dev->data;
 #endif /* CONFIG_PM_DEVICE */
 	uint32_t pwm_status;
-	uint32_t ctrl_temp;
 
 	if (!config->resolution_32_bits &&
 	    ((period_cycles > UINT16_MAX) || (pulse_cycles > UINT16_MAX))) {
@@ -154,22 +166,29 @@ static int ifx_tcpwm_pwm_set_cycles(const struct device *dev, uint32_t channel,
 		return -EINVAL;
 	}
 	if ((flags & PWM_POLARITY_MASK) == PWM_POLARITY_INVERTED) {
-		config->reg_base->CTRL |= TCPWM_GRP_CNT_V2_CTRL_QUAD_ENCODING_MODE_Msk;
+		config->reg_base->CTRL |= IFX_TCPWM_CTRL_INVERT;
 	} else {
-		config->reg_base->CTRL &= ~TCPWM_GRP_CNT_V2_CTRL_QUAD_ENCODING_MODE_Msk;
+		config->reg_base->CTRL &= ~IFX_TCPWM_CTRL_INVERT;
 	}
 
-	ctrl_temp = config->reg_base->CTRL & ~TCPWM_GRP_CNT_V2_CTRL_PWM_DISABLE_MODE_Msk;
+#if (CY_IP_MXTCPWM_VERSION == 1U)
+	/* Version 1 has no choice of what a disabled PWM drives */
+	if (((flags >> PWM_IFX_TCPWM_OUTPUT_POS) & PWM_IFX_TCPWM_OUTPUT_MASK) != 0U) {
+		return -ENOTSUP;
+	}
+#else
+	uint32_t ctrl_temp = config->reg_base->CTRL & ~TCPWM_GRP_CNT_V2_CTRL_PWM_DISABLE_MODE_Msk;
 
 	config->reg_base->CTRL = ctrl_temp | _VAL2FLD(TCPWM_GRP_CNT_V2_CTRL_PWM_DISABLE_MODE,
 						      (flags & PWM_IFX_TCPWM_OUTPUT_MASK) >>
 							      PWM_IFX_TCPWM_OUTPUT_POS);
+#endif
 
 	/* If the PWM is not yet running, write the period and compare directly pwm won't start
 	 * correctly.
 	 */
 	pwm_status = IFX_TCPWM_PWM_GetStatus(config->reg_base);
-	if ((pwm_status & TCPWM_GRP_CNT_V2_STATUS_RUNNING_Msk) == 0) {
+	if ((pwm_status & CY_TCPWM_PWM_STATUS_COUNTER_RUNNING) == 0) {
 		if ((period_cycles != 0) && (pulse_cycles != 0)) {
 			IFX_TCPWM_PWM_SetPeriod0(config->reg_base, period_cycles - 1);
 			IFX_TCPWM_PWM_SetCompare0Val(config->reg_base, pulse_cycles);
@@ -446,7 +465,7 @@ DT_INST_FOREACH_STATUS_OKAY(PWM_CLOCK_FREQ_ASSERT)
 	static struct ifx_tcpwm_pwm_data ifx_tcpwm_pwm##n##_data = {PWM_PERI_CLOCK_INIT(n)};       \
                                                                                                    \
 	static const struct ifx_tcpwm_pwm_config pwm_tcpwm_config_##n = {                          \
-		.reg_base = (TCPWM_GRP_CNT_Type *)DT_REG_ADDR(DT_INST_PARENT(n)),                  \
+		.reg_base = (ifx_tcpwm_cnt_t *)DT_REG_ADDR(DT_INST_PARENT(n)),                     \
 		.tcpwm_index = (DT_REG_ADDR(DT_INST_PARENT(n)) -                                   \
 				DT_REG_ADDR(DT_PARENT(DT_INST_PARENT(n)))) /                       \
 			       DT_REG_SIZE(DT_INST_PARENT(n)),                                     \

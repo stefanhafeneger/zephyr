@@ -21,6 +21,8 @@ config PWM_INFINEON_TCPWM_GRP
 	default y
 	depends on DT_HAS_INFINEON_TCPWM_PWM_ENABLED
 	depends on !SOC_FAMILY_INFINEON_PSOC4
+	# It writes the registers of version 2 of the block; the FX20 has version 1
+	depends on !SOC_FAMILY_INFINEON_FX20
 	depends on CLOCK_CONTROL
 	select PINCTRL
 	help
