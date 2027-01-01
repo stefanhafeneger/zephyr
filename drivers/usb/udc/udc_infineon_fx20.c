@@ -872,11 +872,25 @@ static int udc_fx20_set_address(const struct device *dev, const uint8_t addr)
 	return 0; /* the controller did it itself */
 }
 
+/*
+ * Remote wakeup at USB 2.0 only. USBFXStack cannot start an exit from U3
+ * either: asked to (LNK_DEVICE_POWER_CONTROL.EXIT_LP), the CAL's link
+ * interrupt waited for ever for the bit to clear, with a Mac as host.
+ */
 static int udc_fx20_host_wakeup(const struct device *dev)
 {
-	ARG_UNUSED(dev);
+	struct udc_fx20_data *data = udc_get_private(dev);
 
-	return -ENOTSUP;
+	if (data->speed_ss || !udc_is_suspended(dev)) {
+		return -ENOTSUP;
+	}
+
+	/* Resume signalling for 12 ms, then the host takes over */
+	(void)Cy_USBHS_Cal_SignalRemotWakup(&data->cal, true);
+	k_msleep(12);
+	(void)Cy_USBHS_Cal_SignalRemotWakup(&data->cal, false);
+
+	return 0;
 }
 
 static enum udc_bus_speed udc_fx20_device_speed(const struct device *dev)
@@ -1034,6 +1048,7 @@ static int udc_fx20_preinit(const struct device *dev)
 	udc->caps.mps0 = UDC_MPS0_64;
 	udc->caps.out_ack = true;
 	udc->caps.addr_before_status = true;
+	udc->caps.rwup = true;
 
 	for (unsigned int i = 0; i < NUM_EPS && err == 0; i++) {
 		err = register_ep(dev, &config->ep_out[i], i);
