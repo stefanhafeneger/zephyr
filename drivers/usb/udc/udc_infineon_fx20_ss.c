@@ -935,6 +935,13 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 		LOG_INF("SuperSpeed link up: Gen %ux%u", data->ss.gen2Enabled ? 2U : 1U,
 			data->ss.dualLaneEnabled ? 2U : 1U);
 		break;
+	case CY_USBSS_CAL_MSG_LNK_COMPLIANCE:
+		/* The port did not answer the first link training */
+		if (IS_ENABLED(CONFIG_UDC_INFINEON_FX20_SS_COMPLIANCE)) {
+			(void)Cy_USBSS_Cal_EnterLinkCompliance(&data->ss);
+			break;
+		}
+		__fallthrough;
 	case CY_USBSS_CAL_MSG_LNK_DISCONNECT:
 	case CY_USB_CAL_MSG_PROT_HOST_ERR:
 	case CY_USB_CAL_MSG_PROT_TIMEOUT_PORT_CAP:
@@ -961,9 +968,6 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 			udc_set_suspended(dev, false);
 			udc_submit_event(dev, UDC_EVT_RESUME, 0);
 		}
-		break;
-	case CY_USBSS_CAL_MSG_LNK_COMPLIANCE:
-		(void)Cy_USBSS_Cal_EnterLinkCompliance(&data->ss);
 		break;
 	default:
 		LOG_DBG("message %u", msg->type);

@@ -19,6 +19,15 @@ config UDC_INFINEON_FX20_SUPERSPEED
 	select USE_INFINEON_TIMER
 	select INFINEON_FX20_HBDMA
 
+config UDC_INFINEON_FX20_SS_COMPLIANCE
+	bool "Stay in SuperSpeed Compliance Mode"
+	depends on UDC_INFINEON_FX20_SUPERSPEED
+	help
+	  When the port does not answer the first link training, the link
+	  enters Compliance Mode. The driver then falls back to USB 2.0, as
+	  USBFXStack does. Say y to stay and send the test patterns, for
+	  electrical compliance testing.
+
 config UDC_INFINEON_FX20_SS_BUFFER_SIZE
 	int "SuperSpeed buffer size per endpoint direction"
 	depends on UDC_INFINEON_FX20_SUPERSPEED
