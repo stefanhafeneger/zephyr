@@ -101,6 +101,15 @@
 		channel = <4>;
 		clock-div = <75>; /* 1 MHz */
 	};
+
+	can0_clk: can0-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <3>; /* 24.5-bit */
+		channel = <0>;
+		clock-div = <1>;
+		div-frac-value = <28>; /* 75 MHz / (1 + 28/32) = 40 MHz */
+	};
 };
 
 &gpio_prt11 {
@@ -240,6 +249,25 @@ spi6: &scb6_spi {
 	pinctrl-names = "default";
 	clocks = <&spi6_clk>;
 	status = "okay";
+};
+
+/*
+ * CAN FD on P8.4 (RX) and P8.5 (TX), which go to the FMC connectors; an app
+ * enables canfd0 and can0. The board has no transceiver, and P8.5 is also the
+ * FMC connector's GA1, which a carrier board may drive.
+ */
+&p8_5_canfd0_tx {
+	drive-push-pull;
+};
+
+&p8_4_canfd0_rx {
+	input-enable;
+};
+
+&can0 {
+	pinctrl-0 = <&p8_5_canfd0_tx &p8_4_canfd0_rx>;
+	pinctrl-names = "default";
+	clocks = <&can0_clk>;
 };
 
 &mxcrypto_trng {

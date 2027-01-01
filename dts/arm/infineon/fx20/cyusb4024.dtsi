@@ -104,6 +104,27 @@
 			status = "disabled";
 		};
 
+		canfd0: canfd@40580000 {
+			compatible = "infineon,canfd-controller";
+			reg = <0x40580000 0x1088>, <0x40590000 0x1000>;
+			reg-names = "wrapper", "mram";
+			ranges;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			status = "disabled";
+
+			can0: can@40580000 {
+				compatible = "infineon,can";
+				reg = <0x40580000 0x200>, <0x40590000 0x1000>;
+				reg-names = "m_can", "message_ram";
+				clk-dst = <0x11>;
+				interrupts = <131 6>, <132 6>;
+				interrupt-names = "int0", "int1";
+				bosch,mram-cfg = <0x0 15 15 8 8 0 8 8>;
+				status = "disabled";
+			};
+		};
+
 		mxcrypto: crypto@40100000 {
 			compatible = "infineon,mxcrypto";
 			reg = <0x40100000 0x10000>;
