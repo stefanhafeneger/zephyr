@@ -30,6 +30,9 @@ Hardware
   port control signals, J12 and J13 those of port 0 and port 1. LVDS needs J12
   and J13 at 3.3 V.
 
+The storage partition, for settings, is the top 512 KB of the ``qspi_flash0``
+flash: the internal flash writes in rows of 512 bytes, too large for it.
+
 Supported Features
 ==================
 

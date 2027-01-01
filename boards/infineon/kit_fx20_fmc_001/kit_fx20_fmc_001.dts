@@ -420,6 +420,21 @@ spi6: &scb6_spi {
 		reg = <0>;
 		data-line = <0>;
 		quad-enable-s25fs;
+
+		/*
+		 * Settings (NVS, ZMS) go here: those need write blocks far
+		 * smaller than the internal flash's 512 byte rows.
+		 */
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			storage_partition: partition@1f80000 {
+				label = "storage";
+				reg = <0x1f80000 DT_SIZE_K(512)>;
+			};
+		};
 	};
 
 	qspi_flash1: flash@1 {
