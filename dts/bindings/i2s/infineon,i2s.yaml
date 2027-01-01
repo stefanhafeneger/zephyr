@@ -32,5 +32,6 @@ properties:
 
   clk-dst:
     type: int
-    required: true
-    description: Peripheral clock destination ID for this I2S instance
+    description: |
+      Peripheral clock destination ID for this I2S instance. Not used on the
+      FX20, whose TDM interface clock is CLK_HF3.

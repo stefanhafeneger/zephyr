@@ -16,6 +16,7 @@
 
 #include <infineon_kconfig.h>
 #include <cy_tdm.h>
+#include <cy_trigmux.h>
 
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(i2s_infineon, CONFIG_I2S_LOG_LEVEL);
@@ -30,6 +31,20 @@ static int start_dma_tx_transfer(const struct device *dev);
 static int start_dma_rx_transfer(const struct device *dev);
 static void i2s_tx_stream_disable(const struct device *dev, bool drop);
 static void i2s_rx_stream_disable(const struct device *dev, bool drop);
+
+#if defined(CONFIG_SOC_SERIES_FX20)
+/*
+ * The interface clock is CLK_HF3, which the SoC code sets up. The FIFO
+ * triggers are wired to DMA1 channels 22 (transmit) and 23 (receive).
+ */
+#define FX20_TDM_CLK_HF         3U
+#define FX20_TDM_TX_DMA_CHANNEL 22U
+#define FX20_TDM_RX_DMA_CHANNEL 23U
+/* These channels have no software trigger: the FIFO's level starts them */
+#define IFX_I2S_SW_TRIGGER      0
+#else
+#define IFX_I2S_SW_TRIGGER      1
+#endif
 
 /* Device constant configuration data */
 struct ifx_i2s_config {
@@ -435,9 +450,13 @@ static int configure_i2s_clock(const struct device *dev, enum i2s_dir dir)
 	const struct ifx_i2s_config *config = dev->config;
 	struct ifx_i2s_data *const data = dev->data;
 	struct i2s_stream *stream;
+#if defined(CONFIG_SOC_SERIES_FX20)
+	uint32_t peri_freq = Cy_SysClk_ClkHfGetFrequency(FX20_TDM_CLK_HF);
+#else
 	uint32_t clk_dest = PCLK_TDM0_CLK_IF_SRSS0 + data->clock.channel;
 	uint32_t peri_freq =
 		ifx_cat1_utils_peri_pclk_get_frequency((en_clk_dst_t)clk_dest, &data->clock);
+#endif
 
 	if (dir == I2S_DIR_RX) {
 		stream = &data->rx;
@@ -460,8 +479,13 @@ static int configure_i2s_clock(const struct device *dev, enum i2s_dir dir)
 	} else if (clkDiv > 256) {
 		clkDiv = 256;
 	}
-	config->tdm_config.tx_config->clkDiv = clkDiv;
-	LOG_DBG("I2S divider set to %u", config->tdm_config.tx_config->clkDiv);
+	/* Each direction has its own divider, used when it is the clock controller */
+	if (dir == I2S_DIR_RX) {
+		config->tdm_config.rx_config->clkDiv = clkDiv;
+	} else {
+		config->tdm_config.tx_config->clkDiv = clkDiv;
+	}
+	LOG_DBG("I2S divider set to %u", clkDiv);
 
 	return 0;
 }
@@ -874,7 +898,9 @@ static int ifx_i2s_trigger(const struct device *dev, enum i2s_dir dir, enum i2s_
 static int i2s_init(const struct device *dev)
 {
 	int ret = 0;
+#if !defined(CONFIG_SOC_SERIES_FX20)
 	cy_rslt_t status;
+#endif
 	struct ifx_i2s_data *const data = dev->data;
 	const struct ifx_i2s_config *const config = dev->config;
 	TDM_TX_STRUCT_Type *tdm_tx = &((TDM_STRUCT_Type *)config->reg_addr)->TDM_TX_STRUCT;
@@ -915,11 +941,22 @@ static int i2s_init(const struct device *dev)
 		return ret;
 	}
 
+#if defined(CONFIG_SOC_SERIES_FX20)
+	if ((data->dma_tx.dev_dma != NULL && data->dma_tx.channel_num != FX20_TDM_TX_DMA_CHANNEL) ||
+	    (data->dma_rx.dev_dma != NULL && data->dma_rx.channel_num != FX20_TDM_RX_DMA_CHANNEL)) {
+		LOG_ERR("TDM transmit and receive are wired to DMA1 channels %u and %u",
+			FX20_TDM_TX_DMA_CHANNEL, FX20_TDM_RX_DMA_CHANNEL);
+		return -EINVAL;
+	}
+	Cy_TrigMux_Select(TRIG_OUT_1TO1_4_TDM_TX_TO_PDMA1_TR_IN22, false, TRIGGER_TYPE_LEVEL);
+	Cy_TrigMux_Select(TRIG_OUT_1TO1_4_TDM_TX_TO_PDMA1_TR_IN23, false, TRIGGER_TYPE_LEVEL);
+#else
 	/* Connect I2S to the configured peripheral clock */
 	status = ifx_cat1_utils_peri_pclk_assign_divider(config->clk_dst, &data->clock);
 	if (status != CY_RSLT_SUCCESS) {
 		return -EIO;
 	}
+#endif
 
 	config->irq_config_func(dev);
 	Cy_AudioTDM_SetTxInterruptMask(tdm_tx, CY_TDM_INTR_TX_MASK);
@@ -1015,6 +1052,10 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 	.trigger = ifx_i2s_trigger,
 };
 
+#if defined(CONFIG_SOC_SERIES_FX20)
+#define I2S_PERI_CLOCK_INFO(n)
+#define IFX_I2S_CLK_SEL(n) CY_TDM_SEL_SRSS_CLK0
+#else
 #define I2S_PERI_CLOCK_INFO(n)                                                                     \
 	.clock = {                                                                                 \
 		.block = IFX_CAT1_PERIPHERAL_GROUP_ADJUST(                                         \
@@ -1024,6 +1065,10 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 		.channel = DT_INST_PROP_BY_PHANDLE(n, clocks, channel),                            \
 	},                                                                                         \
 	.clock_peri_group = DT_PROP_BY_IDX(DT_INST_PHANDLE(n, clocks), peri_group, 1),
+#define IFX_I2S_CLK_SEL(n)                                                                         \
+	(0 == DT_INST_PROP_BY_PHANDLE(n, clocks, channel) ? CY_TDM_SEL_SRSS_CLK0                   \
+							   : CY_TDM_SEL_SRSS_CLK1)
+#endif
 
 #define I2S_DMA_CHANNEL_INIT(index, dir, ch_dir)                                                   \
 	.dev_dma = DEVICE_DT_GET(DT_INST_DMAS_CTLR_BY_NAME(index, dir)),                           \
@@ -1034,7 +1079,7 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 		.dest_burst_length = 0,                                                            \
 		.block_count = 1,                                                                  \
 		.complete_callback_en = 1,                                                         \
-		.source_handshake = 1,                                                             \
+		.source_handshake = IFX_I2S_SW_TRIGGER,                                          \
 	},
 
 #define I2S_DMA_CHANNEL(index, dir, ch_dir)                                                        \
@@ -1063,9 +1108,7 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 		.wordSize = CY_TDM_SIZE_16,                                                        \
 		.format = CY_TDM_LEFT_DELAYED, /* fixed for i2s mode */                            \
 		.clkDiv = 2,                                                                       \
-		.clkSel = (0 == DT_INST_PROP_BY_PHANDLE(index, clocks, channel)                    \
-				   ? CY_TDM_SEL_SRSS_CLK0                                          \
-				   : CY_TDM_SEL_SRSS_CLK1),                                        \
+		.clkSel = IFX_I2S_CLK_SEL(index),                                                  \
 		.sckPolarity = CY_TDM_CLK,                                                         \
 		.fsyncPolarity = CY_TDM_SIGN_INVERTED, /* fixed for i2s mode */                    \
 		.fsyncFormat = CY_TDM_CH_PERIOD,       /* fixed for i2s mode */                    \
@@ -1083,9 +1126,7 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 		.signExtend = CY_ZERO_EXTEND,                                                      \
 		.format = CY_TDM_LEFT_DELAYED, /* fixed for i2s mode */                            \
 		.clkDiv = 2,                                                                       \
-		.clkSel = (0 == DT_INST_PROP_BY_PHANDLE(index, clocks, channel)                    \
-				   ? CY_TDM_SEL_SRSS_CLK0                                          \
-				   : CY_TDM_SEL_SRSS_CLK1),                                        \
+		.clkSel = IFX_I2S_CLK_SEL(index),                                                  \
 		.sckPolarity = CY_TDM_CLK,                                                         \
 		.fsyncPolarity = CY_TDM_SIGN_INVERTED, /* fixed for i2s mode */                    \
 		.lateSample = false,                                                               \
@@ -1107,7 +1148,7 @@ static DEVICE_API(i2s, ifx_i2s_api) = {
 	static struct ifx_i2s_config i2s_config_##index = {                                        \
 		.reg_addr = (TDM_STRUCT_Type *)DT_INST_REG_ADDR(index),                            \
 		.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(index),                                     \
-		.clk_dst = DT_INST_PROP(index, clk_dst),                                           \
+		.clk_dst = DT_INST_PROP_OR(index, clk_dst, 0),                                     \
 		.tdm_config = {.tx_config = &tx_config_##index, .rx_config = &rx_config_##index},  \
                                                                                                    \
 		.rx_irq_num = DT_INST_IRQN_BY_IDX(index, 0),                                       \

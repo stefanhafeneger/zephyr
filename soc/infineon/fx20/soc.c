@@ -12,6 +12,7 @@
 #include <cy_syslib.h>
 #include <cy_wdt.h>
 
+#define FLL_PATH 0U /* clock path 0 goes through the FLL */
 #define PLL_PATH 1U /* clock path 1 goes through PLL0 */
 #define PLL_HZ   CONFIG_SYS_CLOCK_HW_CYCLES_PER_SEC
 
@@ -52,8 +53,13 @@ static void clock_init(void)
 	ARG_UNUSED(status);
 }
 
-#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
-/* The 24 MHz crystal, the reference of the Hi-Speed PHY; values of Infineon's kit setup */
+/* The 24 MHz crystal: USB's reference for the Hi-Speed PHY, and the audio clock's */
+#define NEEDS_ECO (DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc) || NEEDS_AUDIO_CLOCK)
+#define NEEDS_AUDIO_CLOCK                                                                          \
+	(DT_HAS_COMPAT_STATUS_OKAY(infineon_pdm) || DT_HAS_COMPAT_STATUS_OKAY(infineon_i2s))
+
+#if NEEDS_ECO
+/* The values of Infineon's kit setup */
 static void eco_init(void)
 {
 	cy_en_sysclk_status_t status;
@@ -95,13 +101,27 @@ static void usbss_init(void)
 }
 #endif
 
-#if DT_HAS_COMPAT_STATUS_OKAY(infineon_pdm)
-/* The PDM interface clock: CLK_HF3, PLL0 / 2 = 75 MHz */
-static void pdm_clock_init(void)
+#if NEEDS_AUDIO_CLOCK
+/*
+ * The interface clock of PDM and TDM is CLK_HF3: 49.152 MHz (1024 x 48 kHz).
+ * The FLL makes twice that from the crystal (its output has to be at least 2.2
+ * times its input). Sample rates of the 48 kHz family come out exact; those of
+ * the 44.1 kHz family only to a few per cent.
+ */
+static void audio_clock_init(void)
 {
 	cy_en_sysclk_status_t status;
 
-	status = Cy_SysClk_ClkHfSetSource(3U, CY_SYSCLK_CLKHF_IN_CLKPATH1);
+	/* The boot code may have left the FLL on */
+	status = Cy_SysClk_FllDisable();
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkPathSetSource(FLL_PATH, CY_SYSCLK_CLKPATH_IN_ECO);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_FllConfigure(ECO_HZ, KHZ(98304), CY_SYSCLK_FLLPLL_OUTPUT_OUTPUT);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_FllEnable(10000U);
+	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
+	status = Cy_SysClk_ClkHfSetSource(3U, CY_SYSCLK_CLKHF_IN_CLKPATH0);
 	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
 	status = Cy_SysClk_ClkHfSetDivider(3U, CY_SYSCLK_CLKHF_DIVIDE_BY_2);
 	__ASSERT_NO_MSG(status == CY_SYSCLK_SUCCESS);
@@ -162,7 +182,7 @@ void soc_early_init_hook(void)
 	clock_init();
 	/* The library's delays, which time the steps below, go by this */
 	SystemCoreClockUpdate();
-#if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
+#if NEEDS_ECO
 	eco_init();
 #endif
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_fx20_udc)
@@ -171,7 +191,7 @@ void soc_early_init_hook(void)
 #if DT_HAS_COMPAT_STATUS_OKAY(infineon_usbfs)
 	usbfs_clock_init();
 #endif
-#if DT_HAS_COMPAT_STATUS_OKAY(infineon_pdm)
-	pdm_clock_init();
+#if NEEDS_AUDIO_CLOCK
+	audio_clock_init();
 #endif
 }

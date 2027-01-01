@@ -125,6 +125,16 @@
 			};
 		};
 
+		i2s0: i2s@405a8000 {
+			compatible = "infineon,i2s";
+			reg = <0x405a8000 0x200>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			interrupts = <123 6>, /* receive */
+				     <124 6>; /* transmit */
+			status = "disabled";
+		};
+
 		canfd0: canfd@40580000 {
 			compatible = "infineon,canfd-controller";
 			reg = <0x40580000 0x1088>, <0x40590000 0x1000>;

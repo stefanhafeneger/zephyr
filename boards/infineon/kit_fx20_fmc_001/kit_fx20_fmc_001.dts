@@ -311,6 +311,44 @@ spi6: &scb6_spi {
 	dma-names = "rx";
 };
 
+/*
+ * I2S on the header of P9: transmit on P9.0 (SCK), P9.2 (WS) and P9.5 (data),
+ * receive on P9.1 (SCK), P9.6 (WS) and P9.4 (data). Left disabled, as the board
+ * has no audio codec. Receive is set up to take its clocks from the header;
+ * where it is to drive them, add drive-push-pull to P9.1 and P9.6.
+ */
+&p9_0_tdm0_tx_sck {
+	drive-push-pull;
+};
+
+&p9_1_tdm0_rx_sck {
+	input-enable;
+};
+
+&p9_2_tdm0_tx_fsync {
+	drive-push-pull;
+};
+
+&p9_4_tdm0_rx_sd {
+	input-enable;
+};
+
+&p9_5_tdm0_tx_sd {
+	drive-push-pull;
+};
+
+&p9_6_tdm0_rx_fsync {
+	input-enable;
+};
+
+&i2s0 {
+	pinctrl-0 = <&p9_0_tdm0_tx_sck &p9_2_tdm0_tx_fsync &p9_5_tdm0_tx_sd
+		     &p9_1_tdm0_rx_sck &p9_6_tdm0_rx_fsync &p9_4_tdm0_rx_sd>;
+	pinctrl-names = "default";
+	dmas = <&dma1 22>, <&dma1 23>;
+	dma-names = "tx", "rx";
+};
+
 &tcpwm0_0 {
 	status = "okay";
 };
