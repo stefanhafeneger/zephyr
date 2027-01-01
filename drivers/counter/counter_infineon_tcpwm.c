@@ -645,6 +645,11 @@ DT_INST_FOREACH_STATUS_OKAY(COUNTER_CLOCK_FREQ_ASSERT)
 
 #if defined(CONFIG_SOC_FAMILY_INFINEON_PSOC4)
 #define TCPWM_CNT_IDX(n) .index = DT_NODE_CHILD_IDX(DT_INST_PARENT(n))
+#elif (CY_IP_MXTCPWM_VERSION == 1U)
+/* In version 1 the counters follow the block's registers, from offset 0x100 */
+#define TCPWM_CNT_IDX(n)                                                                           \
+	.index = (DT_REG_ADDR(DT_INST_PARENT(n)) - DT_REG_ADDR(DT_PARENT(DT_INST_PARENT(n))) -     \
+		  0x100) / DT_REG_SIZE(DT_INST_PARENT(n))
 #else
 #define TCPWM_CNT_IDX(n)                                                                           \
 	.index = (DT_REG_ADDR(DT_INST_PARENT(n)) - DT_REG_ADDR(DT_PARENT(DT_INST_PARENT(n)))) /    \

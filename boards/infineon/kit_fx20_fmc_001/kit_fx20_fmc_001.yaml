@@ -8,6 +8,7 @@ arch: arm
 toolchain:
   - zephyr
 supported:
+  - counter
   - crypto
   - dma
   - entropy

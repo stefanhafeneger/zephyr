@@ -48,12 +48,16 @@
 		};
 	};
 
-	/* Dividers of the peripheral clock; the serial drivers set their values */
+	/*
+	 * Dividers of the peripheral clock (75 MHz). The serial drivers set their
+	 * own values; clock-div is only what they hold until then.
+	 */
 	i2c0_clk: i2c0-clk {
 		compatible = "infineon,peri-div";
 		#clock-cells = <0>;
 		div-type = <0>; /* 8-bit */
 		channel = <0>;
+		clock-div = <1>;
 	};
 
 	/* 16 bits, for the low baud rates; the USB ports have numbers 1 and 2 */
@@ -62,6 +66,7 @@
 		#clock-cells = <0>;
 		div-type = <1>; /* 16-bit */
 		channel = <0>;
+		clock-div = <1>;
 	};
 
 	/* Not 2: the SuperSpeed driver's timer uses that one, with TCPWM counter 1 */
@@ -70,6 +75,7 @@
 		#clock-cells = <0>;
 		div-type = <0>; /* 8-bit */
 		channel = <1>;
+		clock-div = <1>;
 	};
 
 	i2c3_clk: i2c3-clk {
@@ -77,6 +83,7 @@
 		#clock-cells = <0>;
 		div-type = <0>; /* 8-bit */
 		channel = <3>;
+		clock-div = <1>;
 	};
 
 	spi6_clk: spi6-clk {
@@ -84,6 +91,15 @@
 		#clock-cells = <0>;
 		div-type = <1>; /* 16-bit */
 		channel = <3>;
+		clock-div = <1>;
+	};
+
+	counter_clk: counter-clk {
+		compatible = "infineon,peri-div";
+		#clock-cells = <0>;
+		div-type = <1>; /* 16-bit */
+		channel = <4>;
+		clock-div = <75>; /* 1 MHz */
 	};
 };
 
@@ -239,5 +255,14 @@ spi6: &scb6_spi {
 };
 
 &dma1 {
+	status = "okay";
+};
+
+&tcpwm0_0 {
+	status = "okay";
+};
+
+&counter0_0 {
+	clocks = <&counter_clk>;
 	status = "okay";
 };
