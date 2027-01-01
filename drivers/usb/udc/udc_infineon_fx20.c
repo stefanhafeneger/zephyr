@@ -41,7 +41,7 @@ LOG_MODULE_REGISTER(udc_infineon_fx20, CONFIG_UDC_DRIVER_LOG_LEVEL);
 BUILD_ASSERT(UDC_BUF_ALIGN >= 4);
 
 #define EP0_MPS       64U
-#define EPX_MPS       512U
+#define EPX_MPS       1024U /* bulk is 512 at High-Speed; the stack sees to that */
 #define EPX_MPS_SS    1024U
 #define BURST_MAX_SS  16U
 #define MAX_PACKETS   256U  /* per transfer, the DataWire's Y loop */
@@ -77,16 +77,44 @@ bool fx20_cal_msg(void *ctx, void *arg)
 		.data = {cal_msg->data[0], cal_msg->data[1]},
 	};
 
+	if (msg.type == CY_USB_CAL_MSG_SOF_ITP) {
+		udc_submit_sof_event(dev); /* from here: the thread would be late */
+		return false;
+	}
+
 	fx20_post_msg(udc_get_private(dev), &msg);
 
 	return false;
 }
 
+/* Bytes of the counted IN buffer that the host has yet to take */
+static uint32_t in_left(const struct udc_fx20_data *data, const unsigned int idx)
+{
+	return data->cal.pCalBase->DEV_EPI_XFER_CNT[idx];
+}
+
 static void udc_fx20_usb_isr(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
+	uint32_t eps;
 
 	(void)Cy_USBHS_Cal_IntrHandler(&data->cal);
+
+	/*
+	 * After the library's handler, which clears the endpoints' flags: the
+	 * counter stays at zero, so nothing can be missed.
+	 */
+	eps = (uint32_t)atomic_get(&data->counting);
+	while (eps != 0U) {
+		const unsigned int idx = find_lsb_set(eps) - 1U;
+		const struct fx20_msg msg = {.type = MSG_SENT, .data = {idx}};
+
+		eps &= ~BIT(idx);
+		if (in_left(data, idx) == 0U) {
+			atomic_clear_bit(&data->counting, idx);
+			fx20_post_msg(data, &msg);
+		}
+	}
 }
 
 /* Interrupt n is DW0 channel n, interrupt NUM_EPS + n is DW1 channel n */
@@ -153,6 +181,8 @@ static void ep_stop(const struct device *dev, const uint8_t addr)
 		data->cal.pCalBase->EEPM_ENDPOINT[idx] |= USBHSDEV_EEPM_ENDPOINT_EGRS_FLUSH_EP_Msk;
 		k_busy_wait(EPM_FLUSH_US);
 		data->cal.pCalBase->EEPM_ENDPOINT[idx] &= ~USBHSDEV_EEPM_ENDPOINT_EGRS_FLUSH_EP_Msk;
+		atomic_clear_bit(&data->counting, idx);
+		(void)Cy_USBHS_Cal_UpdateXferCount(&data->cal, idx, CY_USB_ENDP_DIR_IN, 0U);
 		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_IN, false);
 	} else if (USB_EP_DIR_IS_IN(addr)) {
 		(void)Cy_USBHS_Cal_FlushEndp(&data->cal, idx, CY_USB_ENDP_DIR_IN);
@@ -377,8 +407,13 @@ static void ep_out_pending(const struct device *dev, const unsigned int idx)
 		return;
 	}
 
-	/* A full packet ahead of it has to reach the buffer first */
-	k_busy_wait(DMA_SETTLE_US);
+	/*
+	 * A full packet ahead of it has to reach the buffer first. An
+	 * isochronous transfer of one packet a microframe has none.
+	 */
+	if (!is_iso(cfg) || USB_MPS_ADDITIONAL_TRANSACTIONS(cfg->mps) != 0U) {
+		k_busy_wait(DMA_SETTLE_US);
+	}
 	if (!Cy_DMA_Channel_IsEnabled((DW_Type *)DW0_BASE, idx)) {
 		return; /* that filled the buffer: it goes to the next transfer */
 	}
@@ -406,7 +441,12 @@ static void ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 	struct udc_fx20_data *data = udc_get_private(dev);
 	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
 	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
-	const uint32_t max = MIN(MAX_PACKETS * cfg->mps, MAX_XFER);
+	const uint32_t mps = USB_MPS_EP_SIZE(cfg->mps);
+	/* An isochronous transfer is a microframe's worth */
+	const bool single = USB_EP_DIR_IS_IN(cfg->addr) && !IS_ALIGNED(mps, 4);
+	const uint32_t max = is_iso(cfg) ? USB_MPS_TO_TPL(cfg->mps)
+			     : single    ? mps
+					 : MIN(MAX_PACKETS * mps, MAX_XFER);
 	struct net_buf *buf;
 	bool queued;
 
@@ -425,15 +465,20 @@ static void ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 				continue;
 			}
 			udc_ep_set_busy(cfg, true);
+			if (is_intr(cfg) && !atomic_test_bit(&data->counting, idx)) {
+				(void)Cy_USBHS_Cal_UpdateXferCount(&data->cal, idx,
+								   CY_USB_ENDP_DIR_IN, buf->len);
+				atomic_set_bit(&data->counting, idx);
+			}
 			queued = Cy_USBHS_App_QueueWrite(&ep->dma, buf->data, ep->len);
 		} else {
 			ep->len = MIN(net_buf_tailroom(buf), max);
-			if (ep->len >= cfg->mps) {
-				ep->len = ROUND_DOWN(ep->len, cfg->mps);
+			if (ep->len >= mps) {
+				ep->len = ROUND_DOWN(ep->len, mps);
 			}
 			udc_ep_set_busy(cfg, true);
 			(void)Cy_USBHS_Cal_UpdateXferCount(&data->cal, idx, CY_USB_ENDP_DIR_OUT,
-							   ROUND_UP(ep->len, cfg->mps));
+							   ROUND_UP(ep->len, mps));
 			queued = Cy_USBHS_App_QueueRead(&ep->dma, net_buf_tail(buf), ep->len);
 			if (!ep->pending) {
 				(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx,
@@ -472,10 +517,20 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 			udc_ep_buf_clear_zlp(buf);
 			(void)Cy_USBHS_Cal_SendEgressZLP(&data->cal, idx);
 		}
+		/*
+		 * It is in the endpoint memory now. That is enough for bulk and
+		 * isochronous, where the next one has to follow it in. An
+		 * interrupt transfer is done only when the host has it, as its
+		 * sender paces itself by that.
+		 */
+		if (in_left(data, idx) != 0U) {
+			return;
+		}
+		atomic_clear_bit(&data->counting, idx);
 	} else {
 		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
 		net_buf_add(buf, ep->len);
-		if (net_buf_tailroom(buf) >= cfg->mps) {
+		if (!is_iso(cfg) && net_buf_tailroom(buf) >= cfg->mps) {
 			/* The transfer was cut off at MAX_PACKETS: go on */
 			udc_ep_set_busy(cfg, false);
 			ep_next(dev, cfg);
@@ -626,6 +681,21 @@ void fx20_handle_setup(const struct device *dev, const uint32_t dat[2])
 	udc_setup_received(dev, setup);
 }
 
+/* The host took the last of an IN buffer */
+static void in_sent(const struct device *dev, const unsigned int idx)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, USB_EP_DIR_IN | idx);
+	struct net_buf *buf = udc_buf_peek(cfg);
+
+	/* Else this is late, or the message of the DMA is still to come */
+	if (buf == NULL || buf->len > 0U || !udc_ep_is_busy(cfg) || in_left(data, idx) != 0U) {
+		return;
+	}
+	fx20_ep_complete(dev, cfg);
+	ep_next(dev, cfg);
+}
+
 static void handle_dma(const struct device *dev, const uint32_t dat[2])
 {
 	const unsigned int dir = dat[0] < NUM_EPS ? DIR_OUT : DIR_IN;
@@ -700,6 +770,9 @@ static void udc_fx20_thread(void *p1, void *p2, void *p3)
 				udc_submit_event(dev, UDC_EVT_RESUME, 0);
 			}
 			break;
+		case MSG_SENT:
+			in_sent(dev, msg.data[0]);
+			break;
 		case MSG_DMA:
 			handle_dma(dev, msg.data);
 			break;
@@ -751,6 +824,7 @@ static int udc_fx20_ep_enable(const struct device *dev, struct udc_ep_config *co
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 	const unsigned int idx = USB_EP_GET_IDX(cfg->addr);
+	const bool periodic = is_iso(cfg) || is_intr(cfg);
 	const cy_stc_usb_endp_config_t ep = {
 		/* The controller layer numbers the types as USB does */
 		.endpType = (cy_en_usb_endp_type_t)(cfg->attributes & USB_EP_TRANSFER_TYPE_MASK),
@@ -758,7 +832,8 @@ static int udc_fx20_ep_enable(const struct device *dev, struct udc_ep_config *co
 		.valid = true,
 		.allowNakTillDmaRdy = USB_EP_DIR_IS_OUT(cfg->addr),
 		.endpNumber = idx,
-		.maxPktSize = cfg->mps,
+		.maxPktSize = USB_MPS_EP_SIZE(cfg->mps),
+		.isoPkts = periodic ? USB_MPS_ADDITIONAL_TRANSACTIONS(cfg->mps) + 1U : 0U,
 	};
 
 	if (idx == 0U) {
@@ -769,7 +844,11 @@ static int udc_fx20_ep_enable(const struct device *dev, struct udc_ep_config *co
 		return fx20_ss_ep_enable(dev, cfg);
 	}
 
-	if (!IS_ALIGNED(cfg->mps, 4)) {
+	/*
+	 * The DataWire moves 32-bit words. An IN packet of any size still works,
+	 * one to a transfer; an OUT one would spill into the buffer.
+	 */
+	if (USB_EP_DIR_IS_OUT(cfg->addr) && !IS_ALIGNED(cfg->mps, 4)) {
 		LOG_ERR("Packet size %u of ep 0x%02x is not a multiple of 4", cfg->mps, cfg->addr);
 		return -ENOTSUP;
 	}
@@ -777,7 +856,10 @@ static int udc_fx20_ep_enable(const struct device *dev, struct udc_ep_config *co
 	if (Cy_USBHS_Cal_EndpConfig(&data->cal, ep) != CY_USB_CAL_STATUS_SUCCESS) {
 		return -EIO;
 	}
-	ep_dma_setup(dev, cfg->addr, cfg->mps);
+	ep_dma_setup(dev, cfg->addr, ROUND_UP(USB_MPS_EP_SIZE(cfg->mps), 4));
+	if (USB_EP_DIR_IS_IN(cfg->addr) && is_intr(cfg)) {
+		data->cal.pCalBase->DEV_EPI_CS[idx] |= USBHSDEV_DEV_EPI_CS_DONE_MASK_Msk;
+	}
 	if (USB_EP_DIR_IS_OUT(cfg->addr)) {
 		(void)Cy_USBHS_Cal_EndpSetClearNak(&data->cal, idx, CY_USB_ENDP_DIR_OUT, true);
 	}
@@ -796,7 +878,7 @@ static int udc_fx20_ep_disable(const struct device *dev, struct udc_ep_config *c
 		.endpDirection = cal_dir(cfg->addr),
 		.valid = false,
 		.endpNumber = idx,
-		.maxPktSize = cfg->mps,
+		.maxPktSize = USB_MPS_EP_SIZE(cfg->mps),
 	};
 	struct fx20_ep *state = fx20_ep_state(dev, cfg->addr);
 
@@ -914,6 +996,7 @@ void fx20_hs_connect(const struct device *dev)
 	(void)Cy_USBHS_Cal_ClearAllDevCtrlIntr(&data->cal);
 	(void)Cy_USBHS_Cal_EnableReqDevCtrlIntr(&data->cal);
 	(void)Cy_USBHS_Cal_EnableCtrlSlpIntr(&data->cal);
+	Cy_USBHS_Cal_SOFIntrUpdate(&data->cal, IS_ENABLED(CONFIG_UDC_ENABLE_SOF));
 	(void)Cy_USBHS_Cal_ConnUsbPins(&data->cal);
 	data->hs_connected = true;
 }
@@ -1018,6 +1101,10 @@ static int register_ep(const struct device *dev, struct udc_ep_config *const cfg
 	} else {
 		cfg->caps.bulk = 1;
 		cfg->caps.interrupt = 1;
+		cfg->caps.iso = 1;
+		/* Up to 3 packets per microframe, on EP3 and EP7 only, as the FX3 */
+		cfg->caps.high_bandwidth =
+			USB_EP_GET_IDX(addr) == 3U || USB_EP_GET_IDX(addr) == 7U;
 		if (udc_caps(dev).ss) {
 			cfg->caps.mps = EPX_MPS_SS;
 			cfg->caps.ss_max_burst = BURST_MAX_SS;

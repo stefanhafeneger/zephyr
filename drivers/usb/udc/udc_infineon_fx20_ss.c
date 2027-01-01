@@ -429,6 +429,10 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 		/* Only with room for a whole packet: the DMA may fill what it is given */
 		ep->direct = room >= cfg->mps && dma_reaches(net_buf_tail(buf));
 		ep->len = MIN(room, ep->direct ? DIRECT_MAX : BUF_SIZE);
+		if (is_iso(cfg)) { /* one service interval to a transfer */
+			ep->len = MIN(ep->len,
+				      cfg->mps * (cfg->ss_burst + 1U) * (cfg->ss_mult + 1U));
+		}
 		ep->len = MAX(ROUND_DOWN(ep->len, cfg->mps), cfg->mps);
 		at = ep->direct ? net_buf_tail(buf) : buffer_of(cfg->addr);
 	}
@@ -493,7 +497,7 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		/* Full: go on, if the buffer and the transfer have room */
 		if (size == ep->len) {
 			more = control ? buf->len < data->ctrl_len && net_buf_tailroom(buf) > 0U
-				       : net_buf_tailroom(buf) >= cfg->mps;
+				       : !is_iso(cfg) && net_buf_tailroom(buf) >= cfg->mps;
 		}
 	}
 
@@ -616,11 +620,13 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 		.endpNumber = idx,
 		.maxPktSize = cfg->mps,
 		.burstSize = cfg->ss_burst + 1U,
+		.isoPkts = (cfg->ss_burst + 1U) * (cfg->ss_mult + 1U),
 		.interval = cfg->interval,
 	};
 
-	if (type == USB_EP_TYPE_ISO) {
-		return -ENOTSUP;
+	if (type == USB_EP_TYPE_ISO && cfg->mps * ep.isoPkts > BUF_SIZE) {
+		LOG_WRN("ep 0x%02x needs buffers in the buffer RAM: %u bytes per interval",
+			cfg->addr, cfg->mps * ep.isoPkts);
 	}
 
 	if (ep_config(data, ep) != CY_USB_CAL_STATUS_SUCCESS) {
@@ -807,6 +813,7 @@ static void ss_connect(const struct device *dev)
 	    CY_USB_CAL_STATUS_SUCCESS) {
 		LOG_ERR("Failed to connect SuperSpeed");
 	}
+	Cy_USBSS_Cal_ITPIntrUpdate(&data->ss, IS_ENABLED(CONFIG_UDC_ENABLE_SOF));
 	data->ss_connected = true;
 }
 

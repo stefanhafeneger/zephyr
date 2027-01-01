@@ -37,6 +37,7 @@ enum {
 #define MSG_DMA    0x1000U /* a DataWire channel finished */
 #define MSG_SS_DMA 0x1001U /* a high-bandwidth DMA socket finished */
 #define MSG_SS_TRY 0x1002U /* time to try SuperSpeed again */
+#define MSG_SENT   0x1003U /* the host has all of a USB 2.0 IN buffer */
 
 struct fx20_msg {
 	uint32_t type;
@@ -84,6 +85,7 @@ struct udc_fx20_data {
 	struct k_timer ss_timer;
 #endif
 	struct fx20_ep ep[2][NUM_EPS];
+	atomic_t counting; /* USB 2.0 IN endpoints whose bytes are being counted off */
 	struct k_thread thread;
 	struct k_msgq msgq;
 	char __aligned(4) msgq_buf[64 * sizeof(struct fx20_msg)];
@@ -116,6 +118,16 @@ void fx20_post_msg(struct udc_fx20_data *data, const struct fx20_msg *msg);
 void fx20_ep_complete(const struct device *dev, struct udc_ep_config *const cfg);
 void fx20_hs_connect(const struct device *dev);
 void fx20_hs_disconnect(const struct device *dev);
+
+static inline bool is_iso(const struct udc_ep_config *const cfg)
+{
+	return (cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_ISO;
+}
+
+static inline bool is_intr(const struct udc_ep_config *const cfg)
+{
+	return (cfg->attributes & USB_EP_TRANSFER_TYPE_MASK) == USB_EP_TYPE_INTERRUPT;
+}
 
 /* In udc_infineon_fx20_ss.c */
 
