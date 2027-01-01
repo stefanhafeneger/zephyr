@@ -93,6 +93,21 @@
 			status = "disabled";
 		};
 
+		mxcrypto: crypto@40100000 {
+			compatible = "infineon,mxcrypto";
+			reg = <0x40100000 0x10000>;
+
+			mxcrypto_trng: mxcrypto_trng {
+				compatible = "infineon,mxcrypto-trng";
+				status = "disabled";
+			};
+
+			mxcrypto_crypto: mxcrypto_crypto {
+				compatible = "infineon,mxcrypto-crypto";
+				status = "disabled";
+			};
+		};
+
 		pinctrl: pinctrl@40300000 {
 			compatible = "infineon,pinctrl";
 			reg = <0x40300000 0x20000>;

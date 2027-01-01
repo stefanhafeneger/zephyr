@@ -81,6 +81,25 @@ if(CONFIG_USE_INFINEON_TRNG)
   zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_trng_v2.c)
 endif()
 
+if(CONFIG_USE_INFINEON_MXCRYPTO_CORE)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_hw.c)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_hw_v1.c)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_mem_v2.c)
+endif()
+
+if(CONFIG_USE_INFINEON_MXCRYPTO_AES)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_aes_v2.c)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_cmac_v2.c)
+endif()
+
+if(CONFIG_USE_INFINEON_MXCRYPTO_SHA)
+  zephyr_library_sources(${pdl_drv_dir}/source/cy_crypto_core_sha_v2.c)
+endif()
+
+zephyr_library_sources_ifdef(CONFIG_USE_INFINEON_MXCRYPTO_TRNG
+                             ${pdl_drv_dir}/source/cy_crypto_core_trng.c
+)
+
 if(CONFIG_USE_INFINEON_MXCRYPTOLITE_TRNG)
   zephyr_library_sources(${pdl_drv_dir}/source/cy_cryptolite_trng.c)
 endif()

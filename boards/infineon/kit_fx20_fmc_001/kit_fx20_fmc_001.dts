@@ -16,6 +16,9 @@
 	chosen {
 		zephyr,sram = &sram0;
 		zephyr,flash = &flash0;
+		zephyr,entropy = &mxcrypto_trng;
+		zephyr,crypto = &mxcrypto_crypto;
+		zephyr,crypto-hash = &mxcrypto_crypto;
 	};
 
 	aliases {
@@ -219,5 +222,21 @@ spi6: &scb6_spi {
 		     &p9_3_scb6_spi_m_select0>;
 	pinctrl-names = "default";
 	clocks = <&spi6_clk>;
+	status = "okay";
+};
+
+&mxcrypto_trng {
+	status = "okay";
+};
+
+&mxcrypto_crypto {
+	status = "okay";
+};
+
+&dma0 {
+	status = "okay";
+};
+
+&dma1 {
 	status = "okay";
 };
