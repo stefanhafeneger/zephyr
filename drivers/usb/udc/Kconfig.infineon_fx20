@@ -28,6 +28,11 @@ config UDC_INFINEON_FX20_SS_BUFFER_SIZE
 	  the chip's buffer RAM, of which there are two per endpoint, unless the
 	  stack's own buffer lies in that RAM. A multiple of 1024.
 
+	  The driver copies with the CPU, which manages well under 100 MB/s.
+	  For the link's full rate, an application puts its bulk buffers in the
+	  buffer RAM (the hbw_app_sram region), each starting on a multiple of
+	  16 bytes, and the DMA uses them as they are. Their length is free.
+
 config UDC_INFINEON_FX20_STACK_SIZE
 	int "Driver thread stack size"
 	default 4096 if UDC_INFINEON_FX20_SUPERSPEED
