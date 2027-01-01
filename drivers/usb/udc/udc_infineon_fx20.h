@@ -28,6 +28,16 @@
 #endif
 
 #define NUM_EPS DT_INST_PROP(0, num_bidir_endpoints)
+/*
+ * DMA sockets in each direction: the endpoints', then at SuperSpeed those of
+ * bulk streams 2 and up
+ */
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+#define STREAM_SCKS (BIT(CONFIG_UDC_INFINEON_FX20_MAX_STREAMS) - 1U)
+#else
+#define STREAM_SCKS 0U
+#endif
+#define NUM_SCKS (NUM_EPS + STREAM_SCKS)
 
 enum {
 	DIR_OUT,
@@ -52,6 +62,10 @@ struct fx20_ep {
 	cy_stc_app_endp_dma_set_t dma;
 	uint32_t len; /* bytes of the running transfer */
 	bool direct;  /* SuperSpeed: the DMA works in the stack's buffer */
+	/* SuperSpeed bulk streams: a socket carrying one has its own state */
+	uint8_t stream; /* 0 for none */
+	uint8_t owner;  /* the endpoint's address */
+	bool busy;
 	bool pending; /* a short or zero length OUT packet waits for a transfer */
 	uint16_t pending_size;
 	uint8_t seq;      /* counts aborts, to drop late DMA interrupts */
@@ -86,7 +100,7 @@ struct udc_fx20_data {
 	bool ss_retry;       /* try again at the next USB 2.0 bus reset */
 	struct k_timer ss_timer;
 #endif
-	struct fx20_ep ep[2][NUM_EPS];
+	struct fx20_ep ep[2][NUM_SCKS];
 	atomic_t counting; /* USB 2.0 IN endpoints whose bytes are being counted off */
 	struct k_thread thread;
 	const struct device *dev;
@@ -115,6 +129,10 @@ static inline struct fx20_ep *fx20_ep_state(const struct device *dev, const uint
 #define HBW_BASE DT_REG_ADDR(DT_INST_PHANDLE(0, memory_region))
 
 /* In udc_infineon_fx20.c */
+
+/* Report one transfer of an endpoint as done */
+void fx20_buf_done(const struct device *dev, const struct udc_ep_config *const cfg,
+		   struct net_buf *buf);
 
 /* Called by both controller layers from their interrupt handlers */
 bool fx20_cal_msg(void *ctx, void *arg);

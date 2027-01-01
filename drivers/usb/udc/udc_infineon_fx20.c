@@ -199,16 +199,22 @@ static void ep_dma_setup(const struct device *dev, const uint8_t addr, const uin
 }
 
 /* Take the queued transfer off the endpoint and report it */
+void fx20_buf_done(const struct device *dev, const struct udc_ep_config *const cfg,
+		   struct net_buf *buf)
+{
+	if (USB_EP_DIR_IS_OUT(cfg->addr) && fx20_in_buffer_ram(buf->data)) {
+		fx20_evict_read_cache();
+	}
+	udc_submit_ep_event(dev, buf, 0);
+}
+
 void fx20_ep_complete(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	struct net_buf *buf = udc_buf_get(cfg);
 
 	udc_ep_set_busy(cfg, false);
 	if (buf != NULL) {
-		if (USB_EP_DIR_IS_OUT(cfg->addr) && fx20_in_buffer_ram(buf->data)) {
-			fx20_evict_read_cache();
-		}
-		udc_submit_ep_event(dev, buf, 0);
+		fx20_buf_done(dev, cfg, buf);
 	}
 }
 
@@ -1205,6 +1211,9 @@ static int register_ep(const struct device *dev, struct udc_ep_config *const cfg
 		if (udc_caps(dev).ss) {
 			cfg->caps.mps = EPX_MPS_SS;
 			cfg->caps.ss_max_burst = BURST_MAX_SS;
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+			cfg->caps.ss_max_streams = CONFIG_UDC_INFINEON_FX20_MAX_STREAMS;
+#endif
 		} else {
 			cfg->caps.mps = EPX_MPS;
 		}

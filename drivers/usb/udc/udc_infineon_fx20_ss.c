@@ -73,12 +73,13 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 struct ss_memory {
 	cy_stc_hbdma_desc_t dscr[DSCR_COUNT];
 	uint8_t reserved[4096U - DSCR_COUNT * sizeof(cy_stc_hbdma_desc_t)];
-	uint8_t buf[2][NUM_EPS][BUF_SIZE];
+	uint8_t buf[2][NUM_SCKS][BUF_SIZE];
 };
 
 BUILD_ASSERT(HBW_BASE == CY_HBW_SRAM_BASE_ADDR);
 BUILD_ASSERT(sizeof(struct ss_memory) <= DT_REG_SIZE(HBW_NODE));
-BUILD_ASSERT(1U + 2U * NUM_EPS + NUM_EPS * FX20_RING <= DSCR_COUNT);
+BUILD_ASSERT(1U + 2U * NUM_SCKS + NUM_EPS * FX20_RING <= DSCR_COUNT);
+BUILD_ASSERT(NUM_SCKS <= 16U, "Streams take DMA sockets past the endpoints'");
 
 #define SS_MEM ((struct ss_memory *)DT_REG_ADDR(HBW_NODE))
 
@@ -104,7 +105,7 @@ static cy_hbdma_socket_id_t socket_of(const uint8_t addr)
 /* Descriptor 0 stays unused */
 static uint16_t dscr_of(const uint8_t addr)
 {
-	return 1U + (USB_EP_DIR_IS_IN(addr) ? NUM_EPS : 0U) + USB_EP_GET_IDX(addr);
+	return 1U + (USB_EP_DIR_IS_IN(addr) ? NUM_SCKS : 0U) + USB_EP_GET_IDX(addr);
 }
 
 static uint8_t *buffer_of(const uint8_t addr)
@@ -128,6 +129,108 @@ static void copy(void *const dst, const void *const src, size_t len)
 	}
 	for (; len > 0U; len--) {
 		*to++ = *from++;
+	}
+}
+
+/*
+ * Bulk streams: stream 1 goes over the endpoint's own DMA socket, streams 2 and
+ * up over sockets past the endpoints'. A socket is named like an endpoint
+ * address, and an endpoint without streams is just its own. The buffers of all
+ * streams wait in the endpoint's queue: the stack only has it cancelled if it
+ * holds something.
+ */
+static uint8_t stream_sck(const uint8_t addr, const uint32_t stream)
+{
+	return stream <= 1U ? addr : (addr & USB_EP_DIR_MASK) | (NUM_EPS + stream - 2U);
+}
+
+static struct udc_ep_config *sck_cfg(const struct device *dev, const uint8_t sck)
+{
+	const struct fx20_ep *state = fx20_ep_state(dev, sck);
+
+	return udc_get_ep_cfg(dev, state->stream != 0U ? state->owner : sck);
+}
+
+/* The sockets of an endpoint, as a mask of their numbers */
+static uint32_t sockets_of(const struct device *dev, const uint8_t addr)
+{
+	uint32_t mask = BIT(USB_EP_GET_IDX(addr));
+
+	for (uint32_t i = NUM_EPS; i < NUM_SCKS; i++) {
+		const struct fx20_ep *state =
+			fx20_ep_state(dev, (addr & USB_EP_DIR_MASK) | i);
+
+		if (state->stream != 0U && state->owner == addr) {
+			mask |= BIT(i);
+		}
+	}
+
+	return mask;
+}
+
+/* The oldest buffer that is for this socket */
+static struct net_buf *sck_buf(const struct device *dev, const uint8_t sck)
+{
+	const struct fx20_ep *state = fx20_ep_state(dev, sck);
+	struct net_buf *buf = udc_buf_peek(sck_cfg(dev, sck));
+
+	while (buf != NULL && state->stream != 0U &&
+	       udc_get_buf_info(buf)->stream_id != state->stream) {
+		buf = (struct net_buf *)sys_sflist_peek_next((sys_sfnode_t *)&buf->node);
+	}
+
+	return buf;
+}
+
+static bool sck_busy(const struct device *dev, const uint8_t sck)
+{
+	const struct fx20_ep *state = fx20_ep_state(dev, sck);
+
+	return state->stream != 0U ? state->busy : udc_ep_is_busy(udc_get_ep_cfg(dev, sck));
+}
+
+static void sck_set_busy(const struct device *dev, const uint8_t sck, const bool busy)
+{
+	struct fx20_ep *state = fx20_ep_state(dev, sck);
+
+	if (state->stream != 0U) {
+		state->busy = busy;
+	} else {
+		udc_ep_set_busy(udc_get_ep_cfg(dev, sck), busy);
+	}
+}
+
+static bool any_busy(const struct device *dev, const uint8_t addr)
+{
+	const uint32_t scks = sockets_of(dev, addr);
+
+	for (uint32_t i = 0U; i < NUM_SCKS; i++) {
+		if ((scks & BIT(i)) != 0U &&
+		    sck_busy(dev, (addr & USB_EP_DIR_MASK) | i)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/* The socket's oldest buffer is done with */
+static void sck_complete(const struct device *dev, const uint8_t sck)
+{
+	struct udc_ep_config *cfg = sck_cfg(dev, sck);
+	struct fx20_ep *state = fx20_ep_state(dev, sck);
+	struct net_buf *buf;
+
+	if (state->stream == 0U) {
+		fx20_ep_complete(dev, cfg);
+		return;
+	}
+
+	buf = sck_buf(dev, sck);
+	state->busy = false;
+	/* A stream's buffer can be in the middle of the queue */
+	if (buf != NULL && k_queue_remove(&cfg->fifo._queue, buf)) {
+		fx20_buf_done(dev, cfg, buf);
 	}
 }
 
@@ -184,7 +287,7 @@ static void dma_start(const struct device *dev, const uint8_t addr, uint8_t *con
  */
 static uint16_t ring_dscr(const uint8_t addr, const uint32_t slot)
 {
-	return 1U + 2U * NUM_EPS + USB_EP_GET_IDX(addr) * FX20_RING + slot;
+	return 1U + 2U * NUM_SCKS + USB_EP_GET_IDX(addr) * FX20_RING + slot;
 }
 
 static bool ring_takes(const struct udc_ep_config *const cfg, const struct net_buf *const buf)
@@ -345,7 +448,7 @@ static bool dma_event(cy_hbdma_socket_id_t sock, cy_en_hbdma_sock_evt_t type, ui
 
 	ARG_UNUSED(dscr);
 
-	if (idx < NUM_EPS &&
+	if (idx < NUM_SCKS &&
 	    (type == CY_HBDMA_SOCK_XFERDONE_EVT || type == CY_HBDMA_SOCK_CONSUME_EVT ||
 	     type == CY_HBDMA_SOCK_ERROR_EVT)) {
 		msg.data[0] = addr;
@@ -390,33 +493,28 @@ void fx20_ss_ep0_start(const struct device *dev, const uint8_t addr)
 
 /* Data endpoints */
 
-void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
+/* Start the socket's next transfer, if it is not at one */
+static void sck_next(const struct device *dev, const uint8_t sck)
 {
-	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+	struct udc_ep_config *cfg = sck_cfg(dev, sck);
+	struct fx20_ep *ep = fx20_ep_state(dev, sck);
 	struct net_buf *buf;
 	uint8_t *at;
 
-	if (cfg->stat.halted) {
-		return;
-	}
-	/* The ring takes more while it runs, unless a single transfer does */
-	if (ep->queued != 0U || !udc_ep_is_busy(cfg)) {
-		ring_fill(dev, cfg);
-	}
-	if (udc_ep_is_busy(cfg)) {
+	if (sck_busy(dev, sck)) {
 		return;
 	}
 
-	buf = udc_buf_peek(cfg);
+	buf = sck_buf(dev, sck);
 	if (buf == NULL) {
 		return;
 	}
 
-	if (USB_EP_DIR_IS_IN(cfg->addr)) {
+	if (USB_EP_DIR_IS_IN(sck)) {
 		ep->direct = buf->len > 0U && dma_reaches(buf->data);
 		/* A multiple of the packet size, unless it is the end */
 		ep->len = MIN(buf->len, ep->direct ? DIRECT_MAX : BUF_SIZE);
-		at = ep->direct ? buf->data : buffer_of(cfg->addr);
+		at = ep->direct ? buf->data : buffer_of(sck);
 		if (!ep->direct) {
 			copy(at, buf->data, ep->len);
 		}
@@ -434,12 +532,34 @@ void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
 				      cfg->mps * (cfg->ss_burst + 1U) * (cfg->ss_mult + 1U));
 		}
 		ep->len = MAX(ROUND_DOWN(ep->len, cfg->mps), cfg->mps);
-		at = ep->direct ? net_buf_tail(buf) : buffer_of(cfg->addr);
+		at = ep->direct ? net_buf_tail(buf) : buffer_of(sck);
 	}
 
-	udc_ep_set_busy(cfg, true);
+	sck_set_busy(dev, sck, true);
 	ep->running = false; /* the ring's socket now does this one transfer */
-	dma_start(dev, cfg->addr, at, ep->len);
+	dma_start(dev, sck, at, ep->len);
+}
+
+void fx20_ss_ep_next(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+
+	if (cfg->stat.halted) {
+		return;
+	}
+
+	if (ep->stream != 0U) {
+		for (uint32_t stream = 1U; stream <= BIT(cfg->ss_streams); stream++) {
+			sck_next(dev, stream_sck(cfg->addr, stream));
+		}
+		return;
+	}
+
+	/* The ring takes more while it runs, unless a single transfer does */
+	if (ep->queued != 0U || !udc_ep_is_busy(cfg)) {
+		ring_fill(dev, cfg);
+	}
+	sck_next(dev, cfg->addr);
 }
 
 /* Complete the buffers the DMA has emptied, and go on */
@@ -458,16 +578,17 @@ static void ring_done(const struct device *dev, struct udc_ep_config *const cfg)
 	fx20_ss_ep_next(dev, cfg);
 }
 
+/* A socket's transfer is done: addr is the socket's */
 static void ep_done(const struct device *dev, const uint8_t addr)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
-	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
+	struct udc_ep_config *cfg = sck_cfg(dev, addr);
 	struct fx20_ep *ep = fx20_ep_state(dev, addr);
-	struct net_buf *buf = udc_buf_peek(cfg);
+	struct net_buf *buf = sck_buf(dev, addr);
 	const bool control = USB_EP_GET_IDX(addr) == 0U;
 	bool more = false;
 
-	if (buf == NULL || !udc_ep_is_busy(cfg)) {
+	if (buf == NULL || !sck_busy(dev, addr)) {
 		return;
 	}
 
@@ -502,7 +623,7 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 	}
 
 	if (more) {
-		udc_ep_set_busy(cfg, false);
+		sck_set_busy(dev, addr, false);
 		if (control) {
 			fx20_ss_ep0_start(dev, addr);
 		} else {
@@ -511,7 +632,7 @@ static void ep_done(const struct device *dev, const uint8_t addr)
 		return;
 	}
 
-	fx20_ep_complete(dev, cfg);
+	sck_complete(dev, addr);
 	if (!control) {
 		fx20_ss_ep_next(dev, cfg);
 	}
@@ -524,13 +645,15 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	const uint32_t idx = USB_EP_GET_IDX(addr);
 	const bool in = USB_EP_DIR_IS_IN(addr);
 	const cy_en_usb_endp_dir_t dir = cal_dir(addr);
+	const uint32_t scks = sockets_of(dev, addr);
+	const bool busy = any_busy(dev, addr);
 	/*
 	 * Drop what the endpoint memory holds: anything to be sent, and part of
 	 * a packet of a transfer that was receiving. Not by resetting the
 	 * endpoint, which loses the sequence number, and during a transfer can
 	 * leave it unable to send.
 	 */
-	const bool drop = idx != 0U && cfg->stat.enabled && (in || udc_ep_is_busy(cfg));
+	const bool drop = idx != 0U && cfg->stat.enabled && (in || busy);
 	unsigned int key;
 
 	/* Let a burst that is on the wire end, and start no further one */
@@ -539,26 +662,40 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 		k_busy_wait(NRDY_WAIT_US);
 	}
 
-	key = irq_lock();
-	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_of(addr));
-	fx20_ep_state(dev, addr)->seq++;
-	fx20_ep_state(dev, addr)->running = false;
-	irq_unlock(key);
+	for (uint32_t i = 0U; i < NUM_SCKS; i++) {
+		const uint8_t sck = (addr & USB_EP_DIR_MASK) | i;
 
-	/* Before the socket or the buffer is used again: let the DMA come to rest */
-	if (udc_ep_is_busy(cfg)) {
+		if ((scks & BIT(i)) == 0U) {
+			continue;
+		}
+		key = irq_lock();
+		(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_of(sck));
+		fx20_ep_state(dev, sck)->seq++;
+		fx20_ep_state(dev, sck)->running = false;
+		fx20_ep_state(dev, sck)->busy = false;
+		irq_unlock(key);
+	}
+
+	/* Before a socket or a buffer is used again: let the DMA come to rest */
+	if (busy) {
 		k_busy_wait(SOCKET_IDLE_US);
 	}
 
 	if (drop) {
-		volatile uint32_t *const epm = in ? &data->ss.pEpmBase->EEPM_ENDPOINT[idx]
-						  : &data->ss.pEpmBase->IEPM_ENDPOINT[idx];
-		const uint32_t value = *epm;
+		for (uint32_t i = 0U; i < NUM_SCKS; i++) {
+			volatile uint32_t *const epm = in ? &data->ss.pEpmBase->EEPM_ENDPOINT[i]
+							  : &data->ss.pEpmBase->IEPM_ENDPOINT[i];
+			uint32_t value;
 
-		*epm = value | (in ? USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk
-				   : USB32DEV_EPM_IEPM_ENDPOINT_SOCKET_FLUSH_Msk);
-		k_busy_wait(1);
-		*epm = value;
+			if ((scks & BIT(i)) == 0U) {
+				continue;
+			}
+			value = *epm;
+			*epm = value | (in ? USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk
+					   : USB32DEV_EPM_IEPM_ENDPOINT_SOCKET_FLUSH_Msk);
+			k_busy_wait(1);
+			*epm = value;
+		}
 		(void)Cy_USBSS_Cal_EndpSetClearNrdy(&data->ss, idx, dir, false);
 	}
 
@@ -622,7 +759,22 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 		.burstSize = cfg->ss_burst + 1U,
 		.isoPkts = (cfg->ss_burst + 1U) * (cfg->ss_mult + 1U),
 		.interval = cfg->interval,
+		/* Maps stream 1 to the endpoint's socket and turns streams on */
+		.streamID = cfg->ss_streams != 0U ? 1U : 0U,
 	};
+	const uint32_t streams = cfg->ss_streams != 0U ? BIT(cfg->ss_streams) : 0U;
+
+	/* The sockets past the endpoints' serve one endpoint in each direction */
+	for (uint32_t stream = 2U; stream <= streams; stream++) {
+		const struct fx20_ep *sck = fx20_ep_state(dev, stream_sck(cfg->addr, stream));
+
+		if (sck->stream != 0U && sck->owner != cfg->addr &&
+		    udc_get_ep_cfg(dev, sck->owner)->stat.enabled) {
+			LOG_ERR("ep 0x%02x: ep 0x%02x has the stream sockets", cfg->addr,
+				sck->owner);
+			return -EBUSY;
+		}
+	}
 
 	if (type == USB_EP_TYPE_ISO && cfg->mps * ep.isoPkts > BUF_SIZE) {
 		LOG_WRN("ep 0x%02x needs buffers in the buffer RAM: %u bytes per interval",
@@ -642,6 +794,30 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 		Cy_USBSS_Cal_SetEndpRetryOffset(&data->ss, idx, state->retry_at << 8);
 	}
 
+	state->stream = streams != 0U ? 1U : 0U;
+	state->owner = cfg->addr;
+	state->busy = false;
+
+	for (uint32_t stream = 2U; stream <= streams; stream++) {
+		const uint8_t addr = stream_sck(cfg->addr, stream);
+		const uint32_t num = USB_EP_GET_IDX(addr);
+		struct fx20_ep *sck = fx20_ep_state(dev, addr);
+
+		/* The endpoint memory needs the packet size for the socket too */
+		if (USB_EP_DIR_IS_IN(addr)) {
+			data->ss.pEpmBase->EEPM_ENDPOINT[num] = cfg->mps;
+		} else {
+			data->ss.pEpmBase->IEPM_ENDPOINT[num] = cfg->mps;
+		}
+		if (Cy_USBSS_Cal_EndpMapStream(&data->ss, idx, cal_dir(addr), stream, num) !=
+		    CY_USB_CAL_STATUS_SUCCESS) {
+			return -EIO;
+		}
+		sck->stream = stream;
+		sck->owner = cfg->addr;
+		sck->busy = false;
+	}
+
 	return 0;
 }
 
@@ -659,6 +835,17 @@ int fx20_ss_ep_disable(const struct device *dev, struct udc_ep_config *const cfg
 	};
 
 	fx20_ss_ep_stop(dev, cfg->addr);
+	if (state->stream != 0U) {
+		const uint32_t scks = sockets_of(dev, cfg->addr);
+
+		for (uint32_t i = 0U; i < NUM_SCKS; i++) {
+			if ((scks & BIT(i)) == 0U) {
+				continue;
+			}
+			(void)Cy_USBSS_Cal_EndpUnmapStream(&data->ss, idx, cal_dir(cfg->addr), i);
+			fx20_ep_state(dev, (cfg->addr & USB_EP_DIR_MASK) | i)->stream = 0U;
+		}
+	}
 	if (state->retry != 0U) {
 		Cy_USBSS_Cal_SetEndpRetryOffset(&data->ss, idx, 0U);
 		retry_free(data, state);
@@ -699,8 +886,8 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 		 * upsets the link: at 10 Gbit/s it soon failed altogether.
 		 */
 		if (dir == CY_USB_ENDP_DIR_OUT) {
-			if (udc_ep_is_busy(cfg)) {
-				/* Start the transfer again, from where its buffer stands */
+			if (any_busy(dev, cfg->addr)) {
+				/* Start the transfers again, from where their buffers stand */
 				fx20_ss_ep_stop(dev, cfg->addr);
 				udc_ep_set_busy(cfg, false);
 			}

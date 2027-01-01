@@ -47,6 +47,22 @@ config UDC_INFINEON_FX20_SS_BUFFER_SIZE
 	  buffer RAM (the hbw_app_sram region), each starting on a multiple of
 	  16 bytes, and the DMA uses them as they are. Their length is free.
 
+config UDC_INFINEON_FX20_MAX_STREAMS
+	int "SuperSpeed bulk MaxStreams"
+	depends on UDC_INFINEON_FX20_SUPERSPEED
+	range 0 3
+	default 0
+	help
+	  Bulk endpoints can have up to 2^n streams at SuperSpeed. Stream 1
+	  uses the endpoint's DMA socket, and streams 2 to 2^n sockets past
+	  the endpoints', each with its own buffer in the buffer RAM. One
+	  endpoint in each direction can have streams at a time. 0 disables
+	  streams.
+
+	  Experimental. With an Apple Silicon Mac as the host, a transfer can
+	  stall for minutes: the controller offers its stream again and again,
+	  and the host rejects it. The cause is not known.
+
 config UDC_INFINEON_FX20_STACK_SIZE
 	int "Driver thread stack size"
 	default 4096 if UDC_INFINEON_FX20_SUPERSPEED
