@@ -342,7 +342,6 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	struct udc_fx20_data *data = udc_get_private(dev);
 	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
 	const uint32_t idx = USB_EP_GET_IDX(addr);
-	uint8_t seq_num = 0U;
 	unsigned int key;
 
 	key = irq_lock();
@@ -355,11 +354,17 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 		k_busy_wait(SOCKET_IDLE_US);
 	}
 
-	/* Drop what the endpoint memory already took, keeping the sequence number */
-	if (idx != 0U && USB_EP_DIR_IS_IN(addr) && udc_ep_is_busy(cfg)) {
-		(void)Cy_USBSS_Cal_GetSeqNum(&data->ss, idx, CY_USB_ENDP_DIR_IN, &seq_num);
-		Cy_USBSS_Cal_EndpReset(&data->ss, idx, CY_USB_ENDP_DIR_IN);
-		(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, CY_USB_ENDP_DIR_IN, seq_num);
+	/*
+	 * Drop what the endpoint memory already took. Only that: resetting the
+	 * endpoint during a transfer can leave it unable to send.
+	 */
+	if (idx != 0U && USB_EP_DIR_IS_IN(addr)) {
+		const uint32_t eepm = data->ss.pEpmBase->EEPM_ENDPOINT[idx];
+
+		data->ss.pEpmBase->EEPM_ENDPOINT[idx] =
+			eepm | USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk;
+		k_busy_wait(1);
+		data->ss.pEpmBase->EEPM_ENDPOINT[idx] = eepm;
 	}
 }
 
@@ -388,6 +393,20 @@ static void retry_free(struct udc_fx20_data *data, struct fx20_ep *ep)
 	}
 }
 
+/*
+ * Configuring an endpoint that is in use resets it, and an IN endpoint may not
+ * survive that. Marked unused first, it is only written.
+ */
+static cy_en_usb_cal_ret_code_t ep_config(struct udc_fx20_data *data,
+					  const cy_stc_usb_endp_config_t ep)
+{
+	if (ep.endpDirection == CY_USB_ENDP_DIR_IN) {
+		data->ss.pProtBase->PROT_EPI_CS1[ep.endpNumber] &= ~USB32DEV_PROT_EPI_CS1_VALID_Msk;
+	}
+
+	return Cy_USBSS_Cal_EndpConfig(&data->ss, ep);
+}
+
 int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
@@ -409,7 +428,7 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 		return -ENOTSUP;
 	}
 
-	if (Cy_USBSS_Cal_EndpConfig(&data->ss, ep) != CY_USB_CAL_STATUS_SUCCESS) {
+	if (ep_config(data, ep) != CY_USB_CAL_STATUS_SUCCESS) {
 		return -EIO;
 	}
 
@@ -444,7 +463,7 @@ int fx20_ss_ep_disable(const struct device *dev, struct udc_ep_config *const cfg
 		retry_free(data, state);
 	}
 
-	return Cy_USBSS_Cal_EndpConfig(&data->ss, ep) == CY_USB_CAL_STATUS_SUCCESS ? 0 : -EIO;
+	return ep_config(data, ep) == CY_USB_CAL_STATUS_SUCCESS ? 0 : -EIO;
 }
 
 int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, const bool halt)
@@ -465,32 +484,28 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 		return 0;
 	}
 
-	if (!halt) {
-		/*
-		 * Resetting a send endpoint during a transfer can leave it unable
-		 * to send, unless the controller's clock stops meanwhile, as in
-		 * Infineon's example. Not for OUT: while the other direction
-		 * streamed, that lost the link.
-		 */
-		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, dir == CY_USB_ENDP_DIR_IN);
-		if (udc_ep_is_busy(cfg)) {
-			/* Start the transfer again, from where its buffer stands */
-			fx20_ss_ep_stop(dev, cfg->addr);
-			udc_ep_set_busy(cfg, false);
-		}
-	}
-
 	if (Cy_USBSS_Cal_EndpSetClearStall(&data->ss, idx, dir, halt) !=
 	    CY_USB_CAL_STATUS_SUCCESS) {
-		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, false);
 		return -EIO;
 	}
 	cfg->stat.halted = halt;
 
 	if (!halt) {
-		Cy_USBSS_Cal_EndpReset(&data->ss, idx, dir);
+		/*
+		 * An IN endpoint keeps what it holds, and its DMA stays as it
+		 * is. Resetting it during a transfer leaves it unable to send,
+		 * unless the controller's clock stops meanwhile, and that
+		 * upsets the link: at 10 Gbit/s it soon failed altogether.
+		 */
+		if (dir == CY_USB_ENDP_DIR_OUT) {
+			if (udc_ep_is_busy(cfg)) {
+				/* Start the transfer again, from where its buffer stands */
+				fx20_ss_ep_stop(dev, cfg->addr);
+				udc_ep_set_busy(cfg, false);
+			}
+			Cy_USBSS_Cal_EndpReset(&data->ss, idx, dir);
+		}
 		(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, dir, 0U);
-		Cy_USBSS_Cal_ClkStopOnEpRstEnable(&data->ss, false);
 		fx20_ss_ep_next(dev, cfg);
 	}
 
