@@ -31,6 +31,7 @@
 
 #include <cy_sysclk.h>
 #include <cy_syslib.h>
+#include <cy_tcpwm_counter.h>
 
 LOG_MODULE_DECLARE(udc_infineon_fx20, CONFIG_UDC_DRIVER_LOG_LEVEL);
 
@@ -767,9 +768,32 @@ static void bus_reset(const struct device *dev)
 	(void)udc_submit_event(dev, UDC_EVT_RESET, 0);
 }
 
+/*
+ * Cy_USBSS_Cal_Init sets its delay timer to count down, which starts from where
+ * the last delay left the counter: the first delay ends at once, and each later
+ * one lasts as long as the one before it. Too short a wake signal loses the link
+ * on resume from U3. Count up instead. Cy_USBSS_Cal_DisConnect takes the timer
+ * apart, so this is needed before each connect.
+ */
+static void ss_timer_init(void)
+{
+	const cy_stc_tcpwm_counter_config_t cfg = {
+		.runMode = CY_TCPWM_COUNTER_ONESHOT,
+		.countDirection = CY_TCPWM_COUNTER_COUNT_UP,
+		.compareOrCapture = CY_TCPWM_COUNTER_MODE_COMPARE,
+		.interruptSources = CY_TCPWM_INT_ON_TC,
+		.countInputMode = CY_TCPWM_INPUT_LEVEL,
+		.countInput = CY_TCPWM_INPUT_1,
+	};
+
+	(void)Cy_TCPWM_Counter_Init(TCPWM0, CY_USBSS_CAL_TCPWM_INDEX, &cfg);
+}
+
 static void ss_connect(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
+
+	ss_timer_init();
 
 	/* The order of USBFXStack's Cy_USBD_ConnectSsDevice */
 	(void)Cy_USBSS_Cal_EnableEndp(&data->ss, 0U, CY_USB_ENDP_DIR_OUT, true);
