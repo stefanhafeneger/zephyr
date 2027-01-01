@@ -52,6 +52,8 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
  * transfer is at rest already, and waiting there would cost every transfer.
  */
 #define SOCKET_IDLE_US 50U
+/* A microframe, as long as the controller layer waits after NRDY */
+#define NRDY_WAIT_US 125U
 
 /* What one descriptor moves in the stack's buffer: whole packets, below 64 KB */
 #define DIRECT_MAX   0xFC00U
@@ -236,6 +238,24 @@ static void ring_start(const struct device *dev, const uint8_t addr)
 	(void)Cy_HBDma_SocketEnable(&data->hbdma, sock);
 }
 
+/*
+ * The buffers in the ring stay queued until they are sent, as the stack expects:
+ * it has nothing to cancel in an empty queue. Return the first of the queue that
+ * is not in the ring. The queue is a list through the buffers' own nodes.
+ */
+static struct net_buf *ring_next(const struct device *dev, struct udc_ep_config *const cfg)
+{
+	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
+	struct net_buf *last;
+
+	if (ep->queued == 0U) {
+		return udc_buf_peek(cfg);
+	}
+	last = ep->ring[(ep->head + ep->queued - 1U) % FX20_RING];
+
+	return (struct net_buf *)sys_sflist_peek_next((sys_sfnode_t *)&last->node);
+}
+
 /* Report the buffers the DMA has emptied, oldest first */
 static void ring_reap(const struct device *dev, struct udc_ep_config *const cfg)
 {
@@ -246,7 +266,7 @@ static void ring_reap(const struct device *dev, struct udc_ep_config *const cfg)
 
 	while (ep->queued != 0U) {
 		const uint16_t at = ring_dscr(cfg->addr, ep->head);
-		struct net_buf *buf = ep->ring[ep->head];
+		struct net_buf *buf;
 
 		if ((*(volatile uint32_t *)&SS_MEM->dscr[at].size &
 		     LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_SIZE_BUFFER_OCCUPIED_Msk) != 0U) {
@@ -254,24 +274,17 @@ static void ring_reap(const struct device *dev, struct udc_ep_config *const cfg)
 		}
 		ep->head = (ep->head + 1U) % FX20_RING;
 		ep->queued--;
+		buf = udc_buf_get(cfg);
 		net_buf_pull(buf, buf->len);
 		udc_submit_ep_event(dev, buf, 0);
 	}
 }
 
-/*
- * After the socket has stopped: report what it sent, and put the rest back at
- * the head of the queue, where everything else looks for it.
- */
+/* After the socket has stopped: report what it sent and forget the rest */
 static void ring_empty(const struct device *dev, struct udc_ep_config *const cfg)
 {
-	struct fx20_ep *ep = fx20_ep_state(dev, cfg->addr);
-
 	ring_reap(dev, cfg);
-	while (ep->queued != 0U) {
-		ep->queued--;
-		k_queue_prepend(&cfg->fifo._queue, ep->ring[(ep->head + ep->queued) % FX20_RING]);
-	}
+	fx20_ep_state(dev, cfg->addr)->queued = 0U;
 }
 
 /* Hand the ring what the queue holds, as far as it takes it */
@@ -284,11 +297,11 @@ static void ring_fill(const struct device *dev, struct udc_ep_config *const cfg)
 	while (ep->queued < FX20_RING) {
 		const uint32_t slot = (ep->head + ep->queued) % FX20_RING;
 
-		buf = udc_buf_peek(cfg);
+		buf = ring_next(dev, cfg);
 		if (buf == NULL || !ring_takes(cfg, buf)) {
 			break;
 		}
-		ep->ring[slot] = udc_buf_get(cfg);
+		ep->ring[slot] = buf;
 		ep->queued++;
 		if (ep->running) {
 			ring_write(dev, cfg->addr, slot, buf);
@@ -501,7 +514,22 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 	struct udc_fx20_data *data = udc_get_private(dev);
 	struct udc_ep_config *cfg = udc_get_ep_cfg(dev, addr);
 	const uint32_t idx = USB_EP_GET_IDX(addr);
+	const bool in = USB_EP_DIR_IS_IN(addr);
+	const cy_en_usb_endp_dir_t dir = cal_dir(addr);
+	/*
+	 * Drop what the endpoint memory holds: anything to be sent, and part of
+	 * a packet of a transfer that was receiving. Not by resetting the
+	 * endpoint, which loses the sequence number, and during a transfer can
+	 * leave it unable to send.
+	 */
+	const bool drop = idx != 0U && cfg->stat.enabled && (in || udc_ep_is_busy(cfg));
 	unsigned int key;
+
+	/* Let a burst that is on the wire end, and start no further one */
+	if (drop) {
+		(void)Cy_USBSS_Cal_EndpSetClearNrdy(&data->ss, idx, dir, true);
+		k_busy_wait(NRDY_WAIT_US);
+	}
 
 	key = irq_lock();
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_of(addr));
@@ -514,17 +542,16 @@ void fx20_ss_ep_stop(const struct device *dev, const uint8_t addr)
 		k_busy_wait(SOCKET_IDLE_US);
 	}
 
-	/*
-	 * Drop what the endpoint memory already took. Only that: resetting the
-	 * endpoint during a transfer can leave it unable to send.
-	 */
-	if (idx != 0U && USB_EP_DIR_IS_IN(addr)) {
-		const uint32_t eepm = data->ss.pEpmBase->EEPM_ENDPOINT[idx];
+	if (drop) {
+		volatile uint32_t *const epm = in ? &data->ss.pEpmBase->EEPM_ENDPOINT[idx]
+						  : &data->ss.pEpmBase->IEPM_ENDPOINT[idx];
+		const uint32_t value = *epm;
 
-		data->ss.pEpmBase->EEPM_ENDPOINT[idx] =
-			eepm | USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk;
+		*epm = value | (in ? USB32DEV_EPM_EEPM_ENDPOINT_SOCKET_FLUSH_Msk
+				   : USB32DEV_EPM_IEPM_ENDPOINT_SOCKET_FLUSH_Msk);
 		k_busy_wait(1);
-		data->ss.pEpmBase->EEPM_ENDPOINT[idx] = eepm;
+		*epm = value;
+		(void)Cy_USBSS_Cal_EndpSetClearNrdy(&data->ss, idx, dir, false);
 	}
 
 	if (fx20_ep_state(dev, addr)->queued != 0U) {

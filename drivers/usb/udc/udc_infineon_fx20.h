@@ -54,7 +54,7 @@ struct fx20_ep {
 	uint8_t seq;      /* counts aborts, to drop late DMA interrupts */
 	uint16_t retry;   /* SuperSpeed: blocks of the retry buffer, 0 for none */
 	uint8_t retry_at; /* and the first of them */
-	/* SuperSpeed IN: buffers off the queue, which the DMA sends one after another */
+	/* SuperSpeed IN: the first of the queue, which the DMA sends one after another */
 	struct net_buf *ring[FX20_RING];
 	uint8_t head;   /* the oldest of them */
 	uint8_t queued; /* how many */
