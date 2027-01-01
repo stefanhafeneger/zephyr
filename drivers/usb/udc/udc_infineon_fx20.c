@@ -1247,6 +1247,13 @@ static int udc_fx20_shutdown(const struct device *dev)
 		return -EIO;
 	}
 	(void)Cy_USBHS_Cal_DeinitPLL(&data->cal);
+	/*
+	 * Keep the bus off for a while. Set up again at once, as the DFU sample
+	 * does to change modes, the chip hung: the library waits in the link
+	 * interrupt, without a limit, for the SuperSpeed PHY to lock. 20 ms was
+	 * enough in the tests, 10 ms was not always.
+	 */
+	k_msleep(100);
 
 	return 0;
 }
