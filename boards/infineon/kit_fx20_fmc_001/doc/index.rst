@@ -53,7 +53,7 @@ to 16 bytes, are not copied, which the full throughput needs:
    static uint8_t buf[N] __aligned(16)
    Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_NODELABEL(hbw_app_sram)));
 
-Remote wakeup works at Full and High Speed, not at SuperSpeed.
+Remote wakeup works at Full, High and SuperSpeed.
 
 USB stops in Deep Sleep: call :c:func:`usbd_disable` before forcing
 suspend-to-idle and :c:func:`usbd_enable` after it. If the port is left on

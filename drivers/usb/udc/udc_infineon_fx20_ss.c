@@ -61,6 +61,10 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 #define LPM_ENTRY_US 10U
 /* A device may take up to 2047 us to leave U2 */
 #define LPM_EXIT_US  5000U
+/* Out of U3 to U0 took 2.2 ms with a Raspberry Pi 5 as the host */
+#define LINK_U0_TIMEOUT_US 20000U
+/* The Device Notification's type (USB 3.2), the library's CY_USBD_NOTIF_FUNC_WAKE */
+#define NOTIF_FUNCTION_WAKE 1U
 
 /* What one descriptor moves in the stack's buffer: whole packets, below 64 KB */
 #define DIRECT_MAX   0xFC00U
@@ -1099,6 +1103,112 @@ int fx20_ss_link_request(const struct device *dev, const enum udc_ss_link_state 
 	irq_unlock(key);
 
 	return ret;
+}
+
+/*
+ * Give the receivers back the settings they have when the host starts the exit
+ * from U3. For an exit the device starts, the library takes their clock
+ * recovery from the hardware, and gives it back only once the link is in U0,
+ * which it may not reach without it.
+ */
+static void rx_restore(struct udc_fx20_data *data)
+{
+	USB32DEV_Type *base = data->ss.regBase;
+	const unsigned int lanes = data->ss.dualLaneEnabled ? 2U : 1U;
+
+	for (unsigned int i = 0U; i < lanes; i++) {
+		USB32DEV_PHYSS_USB40PHY_RX_Type *rx =
+			&base->USB32DEV_PHYSS.USB40PHY[data->ss.activePhyIdx ^ i].USB40PHY_RX;
+
+		rx->RX_HDWR_ENABLE |= USB32DEV_PHYSS_USB40PHY_RX_HDWR_ENABLE_CDR_HDWR_ENABLE_Msk;
+		rx->RX_LD_CFG =
+			(rx->RX_LD_CFG & ~USB32DEV_PHYSS_USB40PHY_RX_LD_CFG_FD_OVRD_Msk) |
+			(2UL << USB32DEV_PHYSS_USB40PHY_RX_LD_CFG_FD_OVRD_Pos);
+	}
+}
+
+/* Bring the link to U0 from U1, U2 or U3, and wait until it is there */
+static int link_u0(struct udc_fx20_data *data)
+{
+	const bool from_u3 = link_state(data) == CY_USBSS_LNK_STATE_U3;
+	cy_en_usb_cal_ret_code_t ret;
+
+	/*
+	 * After an exit from U3, the library's handler of the PHY's power state
+	 * change forces the link to U0 once the exit signalling is over. For an
+	 * exit the device started, the link is then still in Recovery with the
+	 * host, skips a step and drops. Keep the handler out, and restore the
+	 * receivers here.
+	 */
+	if (from_u3) {
+		data->ss.uxExitActive = false;
+	}
+
+	ret = Cy_USBSS_Cal_SetLinkPowerState(&data->ss, CY_USBSS_LPM_U0);
+	if (ret != CY_USB_CAL_STATUS_SUCCESS) {
+		return -EIO;
+	}
+
+	if (from_u3) {
+		rx_restore(data);
+	}
+
+	if (!WAIT_FOR(link_state(data) == CY_USBSS_LNK_STATE_U0, LINK_U0_TIMEOUT_US,
+		      k_busy_wait(10))) {
+		LOG_ERR("No U0, LTSSM 0x%02x", link_state(data));
+		return -EIO;
+	}
+
+	/* The library reports no resume for an exit the device started */
+	if (from_u3 && udc_is_suspended(data->dev)) {
+		udc_set_suspended(data->dev, false);
+		udc_submit_event(data->dev, UDC_EVT_RESUME, 0);
+	}
+
+	return 0;
+}
+
+int fx20_ss_wakeup(const struct device *dev)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+
+	if (link_state(data) != CY_USBSS_LNK_STATE_U3) {
+		return -ENOTSUP;
+	}
+
+	return link_u0(data);
+}
+
+/*
+ * Function Wake device notification, the transaction packet as the library's
+ * Cy_USBD_SendSSDeviceNotification builds it. The controller layer adds the
+ * device address and waits until the packet is out.
+ */
+int fx20_ss_function_wake(const struct device *dev, const uint8_t iface)
+{
+	struct udc_fx20_data *data = udc_get_private(dev);
+	uint32_t tp[3] = {
+		CY_USBSS_PKT_TYPE_TP,
+		CY_USBSS_TP_SUBTYPE_NOTICE | (NOTIF_FUNCTION_WAKE << 4) | ((uint32_t)iface << 8),
+		0U,
+	};
+	unsigned int key;
+	int ret;
+
+	if (!data->speed_ss) {
+		return -ENOTSUP;
+	}
+
+	ret = link_u0(data);
+	if (ret != 0) {
+		return ret;
+	}
+
+	key = irq_lock();
+	Cy_USBSS_Cal_ProtSendTp(&data->ss, tp);
+	irq_unlock(key);
+
+	return 0;
 }
 
 static void bus_reset(const struct device *dev)

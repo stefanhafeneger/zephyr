@@ -1025,8 +1025,12 @@ static int udc_fx20_host_wakeup(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 
-	if (data->speed_ss || !udc_is_suspended(dev)) {
+	if (!udc_is_suspended(dev)) {
 		return -ENOTSUP;
+	}
+
+	if (data->speed_ss) {
+		return fx20_ss_wakeup(dev);
 	}
 
 	/* Resume signalling for 12 ms, then the host takes over */
@@ -1353,6 +1357,7 @@ static const struct udc_api udc_fx20_api = {
 	.shutdown = udc_fx20_shutdown,
 	.set_address = udc_fx20_set_address,
 	.host_wakeup = udc_fx20_host_wakeup,
+	.function_wake = fx20_ss_function_wake,
 	.test_mode = udc_fx20_test_mode,
 	.ss_link_policy = fx20_ss_link_policy,
 	.ss_link_request = fx20_ss_link_request,

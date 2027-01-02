@@ -188,6 +188,8 @@ uint8_t fx20_ss_address(const struct device *dev);
 int fx20_ss_link_policy(const struct device *dev, const enum udc_ss_link_policy u1,
 			const enum udc_ss_link_policy u2);
 int fx20_ss_link_request(const struct device *dev, const enum udc_ss_link_state state);
+int fx20_ss_wakeup(const struct device *dev);
+int fx20_ss_function_wake(const struct device *dev, const uint8_t iface);
 
 #else /* never called: speed_ss stays false */
 
@@ -263,6 +265,21 @@ static inline int fx20_ss_link_request(const struct device *dev,
 {
 	ARG_UNUSED(dev);
 	ARG_UNUSED(state);
+
+	return -ENOTSUP;
+}
+
+static inline int fx20_ss_wakeup(const struct device *dev)
+{
+	ARG_UNUSED(dev);
+
+	return -ENOTSUP;
+}
+
+static inline int fx20_ss_function_wake(const struct device *dev, const uint8_t iface)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(iface);
 
 	return -ENOTSUP;
 }
