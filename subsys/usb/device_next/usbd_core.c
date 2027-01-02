@@ -44,6 +44,16 @@ static int usbd_event_carrier(const struct device *dev,
 		key = k_spin_lock(&uds_ctx->ep_event_lock);
 		sys_slist_append(&uds_ctx->ep_events, &event->buf->node);
 		k_spin_unlock(&uds_ctx->ep_event_lock, key);
+
+		/*
+		 * The buffer is on the list, and the message only wakes the
+		 * stack, which works off the whole list. If the queue is full,
+		 * a message in it does that. Do not report an error, as the
+		 * caller would free the buffer.
+		 */
+		(void)k_msgq_put(&usbd_msgq, event, K_NO_WAIT);
+
+		return 0;
 	}
 
 	return k_msgq_put(&usbd_msgq, event, K_NO_WAIT);
