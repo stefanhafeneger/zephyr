@@ -25,6 +25,22 @@ config INFINEON_FX20_SIP_DEPTH
 	  The product with INFINEON_FX20_SIP_CHANNELS must not exceed the DMA
 	  descriptors the devicetree leaves for this driver, 128 by default.
 
+config INFINEON_FX20_SIP_ADAPTER_RESET
+	bool "Reset a port's DMA adapter before it is used"
+	default y
+	help
+	  A port's DMA adapter keeps state from one stream to the next, even
+	  across a CPU reset: a later stream can then lose data or be garbled,
+	  or its socket can get stuck. The driver therefore resets the adapter
+	  when the link is enabled. To restart a receiving socket, unload its
+	  port and load it again; starting it a second time without that is
+	  refused. The reset also leaves the other port's adapter unusable
+	  until the next CPU reset, so only one of the two ports can be loaded
+	  per boot. A 32-bit wide bus counts as port 0.
+
+	  Say n to lift both restrictions. Restarting a stream can then fail in
+	  the ways above.
+
 module = INFINEON_FX20_SIP
 module-str = infineon_fx20_sip
 source "subsys/logging/Kconfig.template.log_config"

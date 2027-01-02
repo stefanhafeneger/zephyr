@@ -77,15 +77,24 @@ typedef void (*fx20_sip_tx_cb_t)(const struct device *dev, uint8_t socket, const
  * Load a port's PHY settings and state machine. The link must not be enabled.
  *
  * @retval 0 on success
- * @retval -EBUSY the link is enabled
+ * @retval -EBUSY the link is enabled, or one of the port's sockets is in use
  * @retval -EIO the library rejected the configuration
+ * @retval -ENOTSUP the other port has been loaded since boot, and
+ *                  CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET allows only one
  */
 int fx20_sip_load(const struct device *dev, uint8_t port, const cy_stc_lvds_config_t *config);
 
-/** Stop a port's state machine and shut the port down; the last one ends the link */
+/**
+ * Stop a port's state machine and shut the port down; the last one ends the
+ * link. A receiving socket of the port that is still in use is first handed the
+ * buffer it was filling, which an empty one may follow.
+ */
 int fx20_sip_unload(const struct device *dev, uint8_t port);
 
-/** Enable the link of the loaded ports: before training and starting */
+/**
+ * Enable the link of the loaded ports: before setting up threads, training and
+ * starting.
+ */
 int fx20_sip_enable(const struct device *dev);
 
 /**
@@ -115,9 +124,13 @@ void fx20_sip_set_event_callback(const struct device *dev, fx20_sip_event_cb_t c
  * Let a socket fill count buffers of size bytes at mem, one after the other,
  * waiting while the next one has not been released.
  *
+ * With CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET, a receiving socket can be started
+ * once each time its port is loaded: unload and load the port to start it again.
+ *
  * @param mem 16-byte aligned, count * size bytes of buffer RAM
  * @retval -EINVAL a bad socket, buffer or count
  * @retval -EBUSY the socket is in use
+ * @retval -EALREADY the socket has received since its port was loaded
  * @retval -ENOMEM all channels are in use
  */
 int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, uint32_t size,
@@ -144,6 +157,11 @@ int fx20_sip_tx(const struct device *dev, uint8_t socket, const uint8_t *data, u
 
 /**
  * Stop a socket, receiving or sending, and forget its buffers.
+ *
+ * Stop what feeds a receiving socket first, or the port's state machine: data
+ * still arriving during the stop can make the next run overrun. The buffer
+ * being filled is dropped. Stopping a receiving socket can be reported as
+ * FX20_SIP_EVT_THREAD_ERROR with CY_LVDS_GPIF_THREAD_SCK_ACTIVE.
  *
  * Let a sending socket empty first: cut off in the middle of a buffer, its DMA
  * adapter sends nothing more until the chip is reset. While a port is loaded, a

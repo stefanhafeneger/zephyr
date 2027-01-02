@@ -29,6 +29,8 @@ LOG_MODULE_REGISTER(infineon_fx20_sip, CONFIG_INFINEON_FX20_SIP_LOG_LEVEL);
 #define CHANNELS   CONFIG_INFINEON_FX20_SIP_CHANNELS
 #define DEPTH      CONFIG_INFINEON_FX20_SIP_DEPTH
 #define FIRST_DSCR DT_INST_PROP(0, first_descriptor)
+/* For a wrap-up to finish; about 1 us was too short, 5 us enough */
+#define WRAPUP_US  20
 
 /*
  * The DMA finds descriptor n at the start of the buffer RAM + 16n. The USB
@@ -66,6 +68,8 @@ struct sip_data {
 	fx20_sip_event_cb_t event_cb;
 	void *event_data;
 	uint8_t loaded; /* the ports */
+	uint8_t used;   /* the ports loaded since boot */
+	uint32_t received; /* the sockets that have, since their port was loaded */
 	bool en_64k;
 };
 
@@ -125,6 +129,25 @@ static struct sip_channel *channel_of(struct sip_data *data, const uint8_t socke
 	return NULL;
 }
 
+/*
+ * Clear what a port's DMA adapter kept from earlier streams, before any of its
+ * threads is set up: see CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET. It stops all of
+ * the adapter's sockets and takes 100 us, with the lock held by the caller.
+ */
+static void adapter_reset(struct sip_data *data, const uint8_t port)
+{
+	if (!IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET) ||
+	    (data->loaded & BIT(port)) == 0U) {
+		return;
+	}
+	ARRAY_FOR_EACH_PTR(data->ch, ch) {
+		if (ch->used && ch->socket / 16U == port) {
+			return;
+		}
+	}
+	Cy_HBDma_Reset(&data->hbdma, false, port == 0U, port == 1U);
+}
+
 /* Find and claim a channel for a socket; the caller holds the lock */
 static struct sip_channel *channel_claim(struct sip_data *data, const uint8_t socket, int *err)
 {
@@ -163,6 +186,33 @@ static void channel_run(struct sip_data *data, const struct sip_channel *ch)
 
 	(void)Cy_HBDma_SetSocketConfig(&data->hbdma, socket_id(ch), &conf);
 	(void)Cy_HBDma_SocketEnable(&data->hbdma, socket_id(ch));
+}
+
+/* Whether a socket has a buffer open */
+static bool sck_active(struct sip_data *data, const struct sip_channel *ch)
+{
+	cy_stc_hbdma_sock_t stat;
+
+	(void)Cy_HBDma_GetSocketStatus(&data->hbdma, socket_id(ch), &stat);
+
+	return CY_HBDMA_STATUS_TO_SOCK_STATE(stat.status) == CY_HBDMA_SOCK_STATE_ACTIVE;
+}
+
+/*
+ * A receiving socket disabled while it is filling a buffer leaves something in
+ * the FX20 that the adapter reset does not clear: about half of the next runs
+ * then lose data. Closing the buffer first, with a wrap-up, avoids that. A
+ * second request, for the buffer opened next, helps when data is still arriving.
+ *
+ * Only an active socket is asked: otherwise the request stays pending, cannot
+ * be withdrawn, and can suspend the socket in later runs.
+ */
+static void rx_flush(struct sip_data *data, const struct sip_channel *ch)
+{
+	for (int i = 0; i < 2 && sck_active(data, ch); i++) {
+		(void)Cy_HBDma_SocketSetWrapUp(&data->hbdma, socket_id(ch));
+		k_busy_wait(WRAPUP_US);
+	}
 }
 
 static void report(const struct device *dev, const enum fx20_sip_event event, const uint8_t index,
@@ -309,6 +359,20 @@ int fx20_sip_load(const struct device *dev, uint8_t port, const cy_stc_lvds_conf
 	if (port >= FX20_SIP_PORTS || config == NULL) {
 		return -EINVAL;
 	}
+	if (IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET)) {
+		/* Resetting one port's adapter leaves the other's unusable */
+		if ((data->used & ~BIT(port)) != 0U) {
+			LOG_ERR("port %u: only one port, see "
+				"CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET", port);
+			return -ENOTSUP;
+		}
+		/* A socket still in use would keep the adapter from its reset */
+		ARRAY_FOR_EACH_PTR(data->ch, ch) {
+			if (ch->used && ch->socket / 16U == port) {
+				return -EBUSY;
+			}
+		}
+	}
 	status = Cy_LVDS_Init(cfg->base, port, config, &data->lvds);
 	if (status == CY_LVDS_LINK_ALREADY_ENABLED) {
 		return -EBUSY;
@@ -318,6 +382,8 @@ int fx20_sip_load(const struct device *dev, uint8_t port, const cy_stc_lvds_conf
 		return -EIO;
 	}
 	data->loaded |= BIT(port);
+	data->used |= BIT(port);
+	data->received &= ~(BIT_MASK(16) << (16U * port));
 
 	return 0;
 }
@@ -331,7 +397,14 @@ int fx20_sip_unload(const struct device *dev, uint8_t port)
 		return -EINVAL;
 	}
 	ARRAY_FOR_EACH_PTR(data->ch, ch) {
-		if (ch->used && ch->tx && ch->held != 0U) {
+		if (!ch->used) {
+			continue;
+		}
+		if (!ch->tx) {
+			if (ch->socket / 16U == port) {
+				rx_flush(data, ch);
+			}
+		} else if (ch->held != 0U) {
 			LOG_WRN("socket %u still sending: its adapter may stall until reset",
 				ch->socket);
 		}
@@ -350,7 +423,8 @@ int fx20_sip_unload(const struct device *dev, uint8_t port)
 int fx20_sip_enable(const struct device *dev)
 {
 	const struct sip_config *cfg = dev->config;
-	const struct sip_data *data = dev->data;
+	struct sip_data *data = dev->data;
+	k_spinlock_key_t key;
 
 	if (data->loaded == 0U) {
 		return -EINVAL;
@@ -369,6 +443,12 @@ int fx20_sip_enable(const struct device *dev)
 					 LVDSSS_LVDS_LVDS_INTR_MASK_WD0_GPIF0_INTERRUPT_Msk |
 					 LVDSSS_LVDS_LVDS_INTR_MASK_WD0_GPIF1_INTERRUPT_Msk);
 	Cy_LVDS_Enable(cfg->base);
+	/* Now, before any thread is set up: sending needs that order */
+	key = k_spin_lock(&data->lock);
+	for (uint8_t port = 0U; port < FX20_SIP_PORTS; port++) {
+		adapter_reset(data, port);
+	}
+	k_spin_unlock(&data->lock, key);
 
 	return 0;
 }
@@ -472,8 +552,15 @@ int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, ui
 	}
 
 	key = k_spin_lock(&data->lock);
+	/* Only a reset makes a socket fit to receive again, and that is at enable */
+	if (IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET) &&
+	    (data->received & BIT(socket)) != 0U) {
+		k_spin_unlock(&data->lock, key);
+		return -EALREADY;
+	}
 	ch = channel_claim(data, socket, &err);
 	if (ch != NULL) {
+		data->received |= BIT(socket);
 		ch->rx_cb = cb;
 		ch->user_data = user_data;
 		ch->mem = mem;
@@ -589,6 +676,9 @@ int fx20_sip_socket_stop(const struct device *dev, uint8_t socket)
 	if (ch->tx && ch->held != 0U && data->loaded != 0U) {
 		k_spin_unlock(&data->lock, key);
 		return -EBUSY;
+	}
+	if (!ch->tx && (data->loaded & BIT(socket / 16U)) != 0U) {
+		rx_flush(data, ch);
 	}
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_id(ch));
 	ch->used = false;
