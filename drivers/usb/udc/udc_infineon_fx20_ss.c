@@ -736,11 +736,19 @@ static void retry_free(struct udc_fx20_data *data, struct fx20_ep *ep)
 static cy_en_usb_cal_ret_code_t ep_config(struct udc_fx20_data *data,
 					  const cy_stc_usb_endp_config_t ep)
 {
+	cy_en_usb_cal_ret_code_t ret;
+	unsigned int key;
+
 	if (ep.endpDirection == CY_USB_ENDP_DIR_IN) {
 		data->ss.pProtBase->PROT_EPI_CS1[ep.endpNumber] &= ~USB32DEV_PROT_EPI_CS1_VALID_Msk;
 	}
 
-	return Cy_USBSS_Cal_EndpConfig(&data->ss, ep);
+	/* Writes sequence numbers, as stalled_seq_restart() may from an interrupt */
+	key = irq_lock();
+	ret = Cy_USBSS_Cal_EndpConfig(&data->ss, ep);
+	irq_unlock(key);
+
+	return ret;
 }
 
 int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
@@ -859,6 +867,7 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 	struct udc_fx20_data *data = udc_get_private(dev);
 	const uint32_t idx = USB_EP_GET_IDX(cfg->addr);
 	const cy_en_usb_endp_dir_t dir = cal_dir(cfg->addr);
+	unsigned int key;
 
 	if (idx == 0U) {
 		if (halt) {
@@ -891,9 +900,13 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 				fx20_ss_ep_stop(dev, cfg->addr);
 				udc_ep_set_busy(cfg, false);
 			}
+		}
+		key = irq_lock();
+		if (dir == CY_USB_ENDP_DIR_OUT) {
 			Cy_USBSS_Cal_EndpReset(&data->ss, idx, dir);
 		}
 		(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, dir, 0U);
+		irq_unlock(key);
 		fx20_ss_ep_next(dev, cfg);
 	}
 
@@ -1271,10 +1284,38 @@ void fx20_ss_msg(const struct device *dev, const struct fx20_msg *msg)
 
 /* Interrupts */
 
+/*
+ * A halted endpoint stalls a packet only if it has the expected sequence number.
+ * A STALL makes the host start again at 0, so the next packet would be dropped
+ * without an answer. The controller reports that: start at 0 too, and the
+ * host's retry is stalled.
+ */
+static void stalled_seq_restart(struct udc_fx20_data *data)
+{
+	USB32DEV_PROT_Type *prot = data->ss.pProtBase;
+	const uint32_t pending = prot->PROT_EP_INTR_MASKED;
+
+	/* The IN endpoints are in the lower half, the OUT endpoints in the upper */
+	for (uint32_t idx = 1U; idx < 16U; idx++) {
+		if ((pending & BIT(idx)) != 0U &&
+		    (prot->PROT_EPI_CS1[idx] & USB32DEV_PROT_EPI_CS1_STALL_Msk) != 0U &&
+		    (prot->PROT_EPI_INTR[idx] & USB32DEV_PROT_EPI_INTR_OOSERR_Msk) != 0U) {
+			(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, CY_USB_ENDP_DIR_IN, 0U);
+		}
+		if ((pending & BIT(16U + idx)) != 0U &&
+		    (prot->PROT_EPO_CS1[idx] & USB32DEV_PROT_EPO_CS1_STALL_Msk) != 0U &&
+		    (prot->PROT_EPO_INTR[idx] & USB32DEV_PROT_EPO_INTR_OOSERR_Msk) != 0U) {
+			(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, CY_USB_ENDP_DIR_OUT, 0U);
+		}
+	}
+}
+
 static void link_isr(const struct device *dev)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
 
+	/* Before the library's handler clears what this looks at */
+	stalled_seq_restart(data);
 	(void)Cy_USBSS_Cal_IntrHandler(&data->ss);
 
 	if (data->ss.lastLinkState != data->link_seen) {
