@@ -766,6 +766,24 @@ static cy_en_usb_cal_ret_code_t ep_config(struct udc_fx20_data *data,
 	return ret;
 }
 
+/*
+ * Reset the endpoint's stream state machine. Nothing else does when streams are
+ * configured, and without it the host's first transfer on them now and then
+ * never ran.
+ */
+static void stream_reset(struct udc_fx20_data *data, const uint8_t addr)
+{
+	const uint32_t idx = USB_EP_GET_IDX(addr);
+	USB32DEV_PROT_Type *prot = data->ss.pProtBase;
+	volatile uint32_t *cs1 = USB_EP_DIR_IS_IN(addr) ? &prot->PROT_EPI_CS1[idx]
+							: &prot->PROT_EPO_CS1[idx];
+
+	BUILD_ASSERT(USB32DEV_PROT_EPI_CS1_EP_RESET_Msk == USB32DEV_PROT_EPO_CS1_EP_RESET_Msk);
+	*cs1 |= USB32DEV_PROT_EPI_CS1_EP_RESET_Msk;
+	k_busy_wait(1);
+	*cs1 &= ~USB32DEV_PROT_EPI_CS1_EP_RESET_Msk;
+}
+
 int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 {
 	struct udc_fx20_data *data = udc_get_private(dev);
@@ -806,6 +824,10 @@ int fx20_ss_ep_enable(const struct device *dev, struct udc_ep_config *const cfg)
 
 	if (ep_config(data, ep) != CY_USB_CAL_STATUS_SUCCESS) {
 		return -EIO;
+	}
+
+	if (streams != 0U) {
+		stream_reset(data, cfg->addr);
 	}
 
 	if (USB_EP_DIR_IS_IN(cfg->addr) && type == USB_EP_TYPE_BULK) {
@@ -919,6 +941,10 @@ int fx20_ss_ep_halt(const struct device *dev, struct udc_ep_config *const cfg, c
 		key = irq_lock();
 		if (dir == CY_USB_ENDP_DIR_OUT) {
 			Cy_USBSS_Cal_EndpReset(&data->ss, idx, dir);
+		}
+		/* The host starts the streams over, too */
+		if (cfg->ss_streams != 0U) {
+			stream_reset(data, cfg->addr);
 		}
 		(void)Cy_USBSS_Cal_SetSeqNum(&data->ss, idx, dir, 0U);
 		irq_unlock(key);
