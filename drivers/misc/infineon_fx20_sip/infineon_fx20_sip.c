@@ -41,6 +41,7 @@ BUILD_ASSERT(FIRST_DSCR >= 128 && FIRST_DSCR + CHANNELS * DEPTH <= 256,
 
 #define DSCR_FLAG(name) LVDSSS_LVDS_ADAPTER_DMA_SCK_DSCR_##name##_Msk
 #define SCK_FLAG(name)  LVDSSS_LVDS_ADAPTER_DMA_SCK_##name##_Msk
+#define THREAD_FLAG(name) LVDSSS_LVDS_THREAD_GPIF_THREAD_CONFIG_##name##_Msk
 
 struct sip_channel {
 	fx20_sip_rx_cb_t rx_cb;
@@ -58,6 +59,7 @@ struct sip_channel {
 	uint8_t held;
 	bool used;
 	bool tx;
+	bool stopped; /* the socket is off, but still the application's */
 };
 
 struct sip_data {
@@ -67,9 +69,11 @@ struct sip_data {
 	struct sip_channel ch[CHANNELS];
 	fx20_sip_event_cb_t event_cb;
 	void *event_data;
-	uint8_t loaded; /* the ports */
-	uint8_t used;   /* the ports loaded since boot */
-	uint32_t received; /* the sockets that have, since their port was loaded */
+	uint8_t loaded;  /* the ports */
+	uint8_t running; /* the ports whose state machine runs, and what it started with */
+	uint8_t state[FX20_SIP_PORTS];
+	uint8_t alpha[FX20_SIP_PORTS];
+	uint8_t threads_off; /* turned off along with their receiving socket */
 	bool en_64k;
 };
 
@@ -130,22 +134,28 @@ static struct sip_channel *channel_of(struct sip_data *data, const uint8_t socke
 }
 
 /*
- * Clear what a port's DMA adapter kept from earlier streams, before any of its
- * threads is set up: see CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET. It stops all of
- * the adapter's sockets and takes 100 us, with the lock held by the caller.
+ * Clear what the DMA adapters kept from a stream that did not end cleanly, such
+ * as one a CPU reset cut off. Both at once: resetting one alone can leave the
+ * other unable to fetch descriptors. Call only while no socket runs.
  */
-static void adapter_reset(struct sip_data *data, const uint8_t port)
+static void adapters_reset(const struct device *dev)
 {
-	if (!IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET) ||
-	    (data->loaded & BIT(port)) == 0U) {
-		return;
-	}
-	ARRAY_FOR_EACH_PTR(data->ch, ch) {
-		if (ch->used && ch->socket / 16U == port) {
-			return;
+	const struct sip_config *cfg = dev->config;
+	uint32_t ctrl[2], conf[2];
+
+	ARRAY_FOR_EACH(ctrl, i) {
+		ctrl[i] = cfg->base->ADAPTER_DMA[i].SCK_GBL.ADAPTER_CTRL;
+		conf[i] = cfg->base->ADAPTER_DMA[i].SCK_GBL.ADAPTER_CONF;
+		ARRAY_FOR_EACH_PTR(cfg->base->ADAPTER_DMA[i].SCK, sck) {
+			sck->SCK_STATUS &= ~SCK_FLAG(STATUS_GO_ENABLE);
 		}
+		cfg->base->ADAPTER_DMA[i].SCK_GBL.ADAPTER_CTRL = 0U;
 	}
-	Cy_HBDma_Reset(&data->hbdma, false, port == 0U, port == 1U);
+	k_busy_wait(100);
+	ARRAY_FOR_EACH(ctrl, i) {
+		cfg->base->ADAPTER_DMA[i].SCK_GBL.ADAPTER_CTRL = ctrl[i];
+		cfg->base->ADAPTER_DMA[i].SCK_GBL.ADAPTER_CONF = conf[i];
+	}
 }
 
 /* Find and claim a channel for a socket; the caller holds the lock */
@@ -188,30 +198,130 @@ static void channel_run(struct sip_data *data, const struct sip_channel *ch)
 	(void)Cy_HBDma_SocketEnable(&data->hbdma, socket_id(ch));
 }
 
-/* Whether a socket has a buffer open */
-static bool sck_active(struct sip_data *data, const struct sip_channel *ch)
+static uint32_t sck_state(struct sip_data *data, const struct sip_channel *ch)
 {
 	cy_stc_hbdma_sock_t stat;
 
 	(void)Cy_HBDma_GetSocketStatus(&data->hbdma, socket_id(ch), &stat);
 
-	return CY_HBDMA_STATUS_TO_SOCK_STATE(stat.status) == CY_HBDMA_SOCK_STATE_ACTIVE;
+	return CY_HBDMA_STATUS_TO_SOCK_STATE(stat.status);
+}
+
+/* Whether a thread is set to a socket; socket is the number within the port */
+static bool thread_feeds(const uint32_t config, const uint8_t socket)
+{
+	return (FIELD_GET(THREAD_FLAG(THREAD_SOCK), config) << 1 |
+		FIELD_GET(THREAD_FLAG(THREAD_NUM), config)) == socket;
+}
+
+static void threads_off(const struct device *dev, const uint8_t socket)
+{
+	const struct sip_config *cfg = dev->config;
+	struct sip_data *data = dev->data;
+	const uint8_t first = socket / 16U * 2U;
+
+	for (uint8_t t = first; t < first + 2U; t++) {
+		const uint32_t config = cfg->base->THREAD[t].GPIF_THREAD_CONFIG;
+
+		if ((config & THREAD_FLAG(ENABLE_THREAD_CTLR)) != 0U &&
+		    thread_feeds(config, socket % 16U)) {
+			cfg->base->THREAD[t].GPIF_THREAD_CONFIG =
+				config & ~THREAD_FLAG(ENABLE_THREAD_CTLR);
+			data->threads_off |= BIT(t);
+		}
+	}
+}
+
+static void threads_on(const struct device *dev, const uint8_t socket)
+{
+	const struct sip_config *cfg = dev->config;
+	struct sip_data *data = dev->data;
+	const uint8_t first = socket / 16U * 2U;
+
+	for (uint8_t t = first; t < first + 2U; t++) {
+		if ((data->threads_off & BIT(t)) != 0U &&
+		    thread_feeds(cfg->base->THREAD[t].GPIF_THREAD_CONFIG, socket % 16U)) {
+			cfg->base->THREAD[t].GPIF_THREAD_CONFIG |= THREAD_FLAG(ENABLE_THREAD_CTLR);
+			data->threads_off &= ~BIT(t);
+		}
+	}
 }
 
 /*
- * A receiving socket disabled while it is filling a buffer leaves something in
- * the FX20 that the adapter reset does not clear: about half of the next runs
- * then lose data. Closing the buffer first, with a wrap-up, avoids that. A
- * second request, for the buffer opened next, helps when data is still arriving.
- *
- * Only an active socket is asked: otherwise the request stays pending, cannot
- * be withdrawn, and can suspend the socket in later runs.
+ * Stop a port's state machine while one of its receiving sockets changes, so
+ * that no data reaches the thread meanwhile. Not with a socket sending, as the
+ * source would be cut off in the middle of a transfer. Returns whether
+ * machine_resume() has to start it again.
  */
-static void rx_flush(struct sip_data *data, const struct sip_channel *ch)
+static bool machine_halt(const struct device *dev, const uint8_t port)
 {
-	for (int i = 0; i < 2 && sck_active(data, ch); i++) {
-		(void)Cy_HBDma_SocketSetWrapUp(&data->hbdma, socket_id(ch));
+	const struct sip_config *cfg = dev->config;
+	struct sip_data *data = dev->data;
+
+	if ((data->running & BIT(port)) == 0U) {
+		return false;
+	}
+	ARRAY_FOR_EACH_PTR(data->ch, ch) {
+		if (ch->used && ch->tx && ch->socket / 16U == port) {
+			return false;
+		}
+	}
+	(void)Cy_LVDS_GpifSMStop(cfg->base, port);
+
+	return true;
+}
+
+static void machine_resume(const struct device *dev, const uint8_t port)
+{
+	const struct sip_config *cfg = dev->config;
+	struct sip_data *data = dev->data;
+
+	(void)Cy_LVDS_GpifSMStart(cfg->base, port, data->state[port], data->alpha[port]);
+}
+
+/*
+ * Stop a receiving socket such that it, and the thread that feeds it, work again
+ * later without the port being loaded anew:
+ *
+ * - The thread is off while the socket goes, and until it starts again.
+ *   Otherwise it keeps the fill level of a buffer it had not finished, and the
+ *   next stream gets one buffer of old data and then stalls.
+ * - The socket stops between two buffers. Disabled while it has one open, it can
+ *   leave the DMA adapter losing data later, or block the other port's sockets.
+ *   So mark the free buffers as full, close the open one, and wait for the
+ *   socket to stall, as it does at a full one.
+ *
+ * The caller holds the lock.
+ */
+static void rx_stop(const struct device *dev, const struct sip_channel *ch)
+{
+	struct sip_data *data = dev->data;
+	const uint8_t port = ch->socket / 16U;
+	const bool resume = machine_halt(dev, port);
+
+	threads_off(dev, ch->socket);
+	for (uint32_t i = ch->held; i < ch->count; i++) {
+		const uint32_t slot = (ch->head + i) % ch->count;
+		const uint32_t size = CY_HBDMA_DSCR_SET_SIZE_BY_COUNT(data->en_64k, 0U, ch->size);
+
+		dscr_write(data, ch, slot, ch->mem + slot * ch->size,
+			   size | DSCR_FLAG(SIZE_BUFFER_OCCUPIED));
+	}
+	__DMB();
+	/* The open buffer, and one the socket may have fetched before its mark */
+	for (int i = 0; i <= ch->count; i++) {
+		const uint32_t state = sck_state(data, ch);
+
+		if (state == CY_HBDMA_SOCK_STATE_ACTIVE) {
+			(void)Cy_HBDma_SocketSetWrapUp(&data->hbdma, socket_id(ch));
+		} else if (state != 0U) { /* 0: it is fetching a descriptor */
+			break;
+		}
 		k_busy_wait(WRAPUP_US);
+	}
+	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_id(ch));
+	if (resume) {
+		machine_resume(dev, port);
 	}
 }
 
@@ -234,7 +344,7 @@ static void rx_reap(const struct device *dev, struct sip_channel *ch)
 		k_spinlock_key_t key = k_spin_lock(&data->lock);
 		uint32_t slot, size;
 
-		if (!ch->used || ch->held == ch->count) {
+		if (!ch->used || ch->stopped || ch->held == ch->count) {
 			k_spin_unlock(&data->lock, key);
 			break;
 		}
@@ -359,20 +469,6 @@ int fx20_sip_load(const struct device *dev, uint8_t port, const cy_stc_lvds_conf
 	if (port >= FX20_SIP_PORTS || config == NULL) {
 		return -EINVAL;
 	}
-	if (IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET)) {
-		/* Resetting one port's adapter leaves the other's unusable */
-		if ((data->used & ~BIT(port)) != 0U) {
-			LOG_ERR("port %u: only one port, see "
-				"CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET", port);
-			return -ENOTSUP;
-		}
-		/* A socket still in use would keep the adapter from its reset */
-		ARRAY_FOR_EACH_PTR(data->ch, ch) {
-			if (ch->used && ch->socket / 16U == port) {
-				return -EBUSY;
-			}
-		}
-	}
 	status = Cy_LVDS_Init(cfg->base, port, config, &data->lvds);
 	if (status == CY_LVDS_LINK_ALREADY_ENABLED) {
 		return -EBUSY;
@@ -382,8 +478,6 @@ int fx20_sip_load(const struct device *dev, uint8_t port, const cy_stc_lvds_conf
 		return -EIO;
 	}
 	data->loaded |= BIT(port);
-	data->used |= BIT(port);
-	data->received &= ~(BIT_MASK(16) << (16U * port));
 
 	return 0;
 }
@@ -392,23 +486,33 @@ int fx20_sip_unload(const struct device *dev, uint8_t port)
 {
 	const struct sip_config *cfg = dev->config;
 	struct sip_data *data = dev->data;
+	k_spinlock_key_t key;
 
 	if (port >= FX20_SIP_PORTS || (data->loaded & BIT(port)) == 0U) {
 		return -EINVAL;
 	}
+	key = k_spin_lock(&data->lock);
+	if ((data->running & BIT(port)) != 0U) {
+		(void)Cy_LVDS_GpifSMStop(cfg->base, port);
+		data->running &= ~BIT(port);
+	}
 	ARRAY_FOR_EACH_PTR(data->ch, ch) {
-		if (!ch->used) {
+		if (!ch->used || ch->stopped) {
 			continue;
 		}
-		if (!ch->tx) {
-			if (ch->socket / 16U == port) {
-				rx_flush(data, ch);
+		if (ch->tx) {
+			if (ch->held != 0U) {
+				LOG_WRN("socket %u still sending", ch->socket);
 			}
-		} else if (ch->held != 0U) {
-			LOG_WRN("socket %u still sending: its adapter may stall until reset",
-				ch->socket);
+		} else if (ch->socket / 16U == port) {
+			/* While the port can still close the open buffer */
+			rx_stop(dev, ch);
+			ch->stopped = true;
 		}
 	}
+	/* The threads go with the port */
+	data->threads_off &= ~(BIT_MASK(2) << (2U * port));
+	k_spin_unlock(&data->lock, key);
 	if (Cy_LVDS_Deinit(cfg->base, port, &data->lvds) != CY_LVDS_SUCCESS) {
 		return -EIO;
 	}
@@ -425,6 +529,7 @@ int fx20_sip_enable(const struct device *dev)
 	const struct sip_config *cfg = dev->config;
 	struct sip_data *data = dev->data;
 	k_spinlock_key_t key;
+	bool running = false;
 
 	if (data->loaded == 0U) {
 		return -EINVAL;
@@ -445,8 +550,11 @@ int fx20_sip_enable(const struct device *dev)
 	Cy_LVDS_Enable(cfg->base);
 	/* Now, before any thread is set up: sending needs that order */
 	key = k_spin_lock(&data->lock);
-	for (uint8_t port = 0U; port < FX20_SIP_PORTS; port++) {
-		adapter_reset(data, port);
+	ARRAY_FOR_EACH_PTR(data->ch, ch) {
+		running |= ch->used && !ch->stopped;
+	}
+	if (!running) {
+		adapters_reset(dev);
 	}
 	k_spin_unlock(&data->lock, key);
 
@@ -457,48 +565,66 @@ int fx20_sip_thread_config(const struct device *dev, uint8_t thread, uint8_t soc
 			   bool flag_on_data, uint16_t watermark, uint8_t burst)
 {
 	const struct sip_config *cfg = dev->config;
+	struct sip_data *data = dev->data;
+	k_spinlock_key_t key;
+	cy_en_lvds_status_t status;
 
 	/* Threads 0 and 1 belong to port 0 and its sockets 0-15, 2 and 3 to port 1 */
 	if (thread >= FX20_SIP_THREADS || socket >= FX20_SIP_SOCKETS ||
 	    socket / 16U != thread / 2U) {
 		return -EINVAL;
 	}
-	if (Cy_LVDS_GpifThreadConfig(cfg->base, thread, socket % 16U, flag_on_data, watermark,
-				     burst) != CY_LVDS_SUCCESS) {
-		return -EINVAL;
+	key = k_spin_lock(&data->lock);
+	status = Cy_LVDS_GpifThreadConfig(cfg->base, thread, socket % 16U, flag_on_data,
+					  watermark, burst);
+	if (status == CY_LVDS_SUCCESS) {
+		data->threads_off &= ~BIT(thread);
 	}
+	k_spin_unlock(&data->lock, key);
 
-	return 0;
+	return status == CY_LVDS_SUCCESS ? 0 : -EINVAL;
 }
 
 int fx20_sip_start(const struct device *dev, uint8_t port, uint8_t state, uint8_t alpha)
 {
 	const struct sip_config *cfg = dev->config;
-	const struct sip_data *data = dev->data;
+	struct sip_data *data = dev->data;
+	k_spinlock_key_t key;
+	cy_en_lvds_status_t status;
 
 	if (port >= FX20_SIP_PORTS || (data->loaded & BIT(port)) == 0U) {
 		return -EINVAL;
 	}
-	if (Cy_LVDS_GpifSMStart(cfg->base, port, state, alpha) != CY_LVDS_SUCCESS) {
-		return -EIO;
+	key = k_spin_lock(&data->lock);
+	status = Cy_LVDS_GpifSMStart(cfg->base, port, state, alpha);
+	if (status == CY_LVDS_SUCCESS) {
+		data->running |= BIT(port);
+		data->state[port] = state;
+		data->alpha[port] = alpha;
 	}
+	k_spin_unlock(&data->lock, key);
 
-	return 0;
+	return status == CY_LVDS_SUCCESS ? 0 : -EIO;
 }
 
 int fx20_sip_stop(const struct device *dev, uint8_t port)
 {
 	const struct sip_config *cfg = dev->config;
-	const struct sip_data *data = dev->data;
+	struct sip_data *data = dev->data;
+	k_spinlock_key_t key;
+	cy_en_lvds_status_t status;
 
 	if (port >= FX20_SIP_PORTS || (data->loaded & BIT(port)) == 0U) {
 		return -EINVAL;
 	}
-	if (Cy_LVDS_GpifSMStop(cfg->base, port) != CY_LVDS_SUCCESS) {
-		return -EIO;
+	key = k_spin_lock(&data->lock);
+	status = Cy_LVDS_GpifSMStop(cfg->base, port);
+	if (status == CY_LVDS_SUCCESS) {
+		data->running &= ~BIT(port);
 	}
+	k_spin_unlock(&data->lock, key);
 
-	return 0;
+	return status == CY_LVDS_SUCCESS ? 0 : -EIO;
 }
 
 int fx20_sip_set_cpu_lambda(const struct device *dev, uint8_t port, bool value)
@@ -544,6 +670,7 @@ int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, ui
 	struct sip_data *data = dev->data;
 	struct sip_channel *ch;
 	k_spinlock_key_t key;
+	bool resume;
 	int err = 0;
 
 	if (socket >= FX20_SIP_SOCKETS || cb == NULL || count < 1U || count > DEPTH ||
@@ -552,15 +679,8 @@ int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, ui
 	}
 
 	key = k_spin_lock(&data->lock);
-	/* Only a reset makes a socket fit to receive again, and that is at enable */
-	if (IS_ENABLED(CONFIG_INFINEON_FX20_SIP_ADAPTER_RESET) &&
-	    (data->received & BIT(socket)) != 0U) {
-		k_spin_unlock(&data->lock, key);
-		return -EALREADY;
-	}
 	ch = channel_claim(data, socket, &err);
 	if (ch != NULL) {
-		data->received |= BIT(socket);
 		ch->rx_cb = cb;
 		ch->user_data = user_data;
 		ch->mem = mem;
@@ -571,7 +691,17 @@ int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, ui
 			dscr_write(data, ch, slot, mem + slot * size,
 				   CY_HBDMA_DSCR_SET_SIZE_BY_COUNT(data->en_64k, 0U, size));
 		}
+		/*
+		 * A thread turned off with its socket is turned on before the socket
+		 * is, and gets no data until both are.
+		 */
+		resume = (data->threads_off & (BIT_MASK(2) << (socket / 16U * 2U))) != 0U &&
+			 machine_halt(dev, socket / 16U);
+		threads_on(dev, socket);
 		channel_run(data, ch);
+		if (resume) {
+			machine_resume(dev, socket / 16U);
+		}
 	}
 	k_spin_unlock(&data->lock, key);
 
@@ -677,10 +807,13 @@ int fx20_sip_socket_stop(const struct device *dev, uint8_t socket)
 		k_spin_unlock(&data->lock, key);
 		return -EBUSY;
 	}
-	if (!ch->tx && (data->loaded & BIT(socket / 16U)) != 0U) {
-		rx_flush(data, ch);
+	if (ch->stopped) {
+		/* Unloading the port did it */
+	} else if (!ch->tx && (data->loaded & BIT(socket / 16U)) != 0U) {
+		rx_stop(dev, ch);
+	} else {
+		(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_id(ch));
 	}
-	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_id(ch));
 	ch->used = false;
 	k_spin_unlock(&data->lock, key);
 
