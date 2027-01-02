@@ -121,6 +121,11 @@ struct udc_fx20_data {
 	bool vbus;          /* the host's power, as last told to the stack */
 	bool speed_ss;      /* the SuperSpeed link is the one in use */
 	bool addr_pending;  /* status stage of SET_ADDRESS not yet seen */
+#ifdef CONFIG_UDC_INFINEON_FX20_SUPERSPEED
+	struct k_work_delayable lpm_work; /* lets U1 and U2 be accepted again */
+	uint32_t lpm_traffic;             /* uptime when a transfer was last armed */
+	bool lpm_held;                    /* U1 and U2 rejected while data moves */
+#endif
 };
 
 static inline struct fx20_ep *fx20_ep_state(const struct device *dev, const uint8_t addr)

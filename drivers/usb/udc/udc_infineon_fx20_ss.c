@@ -55,6 +55,12 @@ BUILD_ASSERT(BUF_SIZE % 1024 == 0, "A buffer holds whole packets");
 #define SOCKET_IDLE_US 50U
 /* A microframe, as long as the controller layer waits after NRDY */
 #define NRDY_WAIT_US 125U
+/* U1 and U2 stay rejected this long after a transfer, as in Infineon's examples */
+#define LPM_HOLD_MS  100U
+/* Lets a request the controller accepted just before take the link down */
+#define LPM_ENTRY_US 10U
+/* A device may take up to 2047 us to leave U2 */
+#define LPM_EXIT_US  5000U
 
 /* What one descriptor moves in the stack's buffer: whole packets, below 64 KB */
 #define DIRECT_MAX   0xFC00U
@@ -234,6 +240,8 @@ static void sck_complete(const struct device *dev, const uint8_t sck)
 	}
 }
 
+static void link_hold(struct udc_fx20_data *data);
+
 /*
  * Run one transfer: send len bytes of the buffer, or receive up to len into it,
  * short packets ending it.
@@ -274,6 +282,7 @@ static void dma_start(const struct device *dev, const uint8_t addr, uint8_t *con
 		conf.status |= LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_EN_PROD_EVENTS_Msk;
 	}
 
+	link_hold(data);
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, sock);
 	(void)Cy_HBDma_SetDescriptor(dscr_of(addr), &dscr);
 	(void)Cy_HBDma_SetSocketConfig(&data->hbdma, sock, &conf);
@@ -335,6 +344,7 @@ static void ring_start(const struct device *dev, const uint8_t addr)
 			  LVDSSS_LVDS_ADAPTER_DMA_SCK_STATUS_SUSP_TRANS_Msk,
 	};
 
+	link_hold(data);
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, sock);
 	for (uint32_t i = 0U; i < FX20_RING; i++) {
 		const uint32_t slot = (ep->head + i) % FX20_RING;
@@ -411,6 +421,7 @@ static void ring_fill(const struct device *dev, struct udc_ep_config *const cfg)
 		ep->ring[slot] = buf;
 		ep->queued++;
 		if (ep->running) {
+			link_hold(data);
 			ring_write(dev, cfg->addr, slot, buf);
 			(void)Cy_HBDma_SendSocketEvent(&data->hbdma, socket_of(cfg->addr), true);
 		}
@@ -939,16 +950,85 @@ static void link_policy_apply(struct udc_fx20_data *data)
 		return;
 	}
 
-	val = data->u1_policy == UDC_SS_LINK_POLICY_ACCEPT
+	val = data->u1_policy == UDC_SS_LINK_POLICY_ACCEPT && !data->lpm_held
 		      ? USB32DEV_LNK_DEVICE_POWER_CONTROL_YES_U1_Msk
 		      : USB32DEV_LNK_DEVICE_POWER_CONTROL_NO_U1_Msk;
-	val |= data->u2_policy == UDC_SS_LINK_POLICY_ACCEPT
+	val |= data->u2_policy == UDC_SS_LINK_POLICY_ACCEPT && !data->lpm_held
 		       ? USB32DEV_LNK_DEVICE_POWER_CONTROL_YES_U2_Msk
 		       : USB32DEV_LNK_DEVICE_POWER_CONTROL_NO_U2_Msk;
 	data->ss.pLinkBase->LNK_DEVICE_POWER_CONTROL = val;
 }
 
 /* Told from a work item, so that a busy link cannot fill the stack's queue */
+static uint32_t link_state(const struct udc_fx20_data *data)
+{
+	return data->ss.pLinkBase->LNK_LTSSM_STATE & USB32DEV_LNK_LTSSM_STATE_LTSSM_STATE_Msk;
+}
+
+/*
+ * Called before an endpoint is armed, with the driver locked. The controller
+ * loses the ERDY that tells the host an endpoint has become ready if the link
+ * is in U1 or U2 then, and the transfer never happens. So U1 and U2 are
+ * rejected while data moves, and a link that is already there is brought back
+ * to U0 first.
+ */
+static void link_hold(struct udc_fx20_data *data)
+{
+	unsigned int key;
+	uint32_t state;
+
+	if (!data->speed_ss) {
+		return;
+	}
+
+	if (data->u1_policy == UDC_SS_LINK_POLICY_ACCEPT ||
+	    data->u2_policy == UDC_SS_LINK_POLICY_ACCEPT) {
+		data->lpm_traffic = k_uptime_get_32();
+		if (!data->lpm_held) {
+			data->lpm_held = true;
+			link_policy_apply(data);
+			(void)k_work_schedule(&data->lpm_work, K_MSEC(LPM_HOLD_MS));
+			k_busy_wait(LPM_ENTRY_US);
+		}
+	}
+
+	/* The host or this device may have put the link there before */
+	state = link_state(data);
+	if (state == CY_USBSS_LNK_STATE_U1 || state == CY_USBSS_LNK_STATE_U2) {
+		key = irq_lock();
+		(void)Cy_USBSS_Cal_SetLinkPowerState(&data->ss, CY_USBSS_LPM_U0);
+		irq_unlock(key);
+	} else if (state < CY_USBSS_LNK_STATE_RECOV_ACT || state > CY_USBSS_LNK_STATE_RECOV_IDLE) {
+		return;
+	}
+
+	if (!WAIT_FOR(link_state(data) == CY_USBSS_LNK_STATE_U0, LPM_EXIT_US, k_busy_wait(1))) {
+		LOG_WRN("Link not back in U0, LTSSM 0x%02x", link_state(data));
+	}
+}
+
+/* Accept U1 and U2 again, once no transfer has been armed for a while */
+static void lpm_work(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct udc_fx20_data *data = CONTAINER_OF(dwork, struct udc_fx20_data, lpm_work);
+	uint32_t idle;
+
+	udc_lock_internal(data->dev, K_FOREVER);
+
+	if (data->lpm_held) {
+		idle = k_uptime_get_32() - data->lpm_traffic;
+		if (idle < LPM_HOLD_MS) {
+			(void)k_work_schedule(dwork, K_MSEC(LPM_HOLD_MS - idle));
+		} else {
+			data->lpm_held = false;
+			link_policy_apply(data);
+		}
+	}
+
+	udc_unlock_internal(data->dev);
+}
+
 static void link_work(struct k_work *work)
 {
 	struct udc_fx20_data *data = CONTAINER_OF(work, struct udc_fx20_data, link_work);
@@ -1062,6 +1142,7 @@ static void bus_reset(const struct device *dev)
 	data->speed_hs = false;
 	data->addr_pending = false;
 	data->ss_link = UDC_SS_LINK_U0;
+	data->lpm_held = false;
 	link_policy_apply(data);
 	/*
 	 * Told at once: the speed is known. The stack handles finished transfers,
@@ -1397,6 +1478,7 @@ int fx20_ss_init(const struct device *dev)
 	irq_config();
 	k_timer_init(&data->ss_timer, try_timer, NULL);
 	k_work_init(&data->link_work, link_work);
+	k_work_init_delayable(&data->lpm_work, lpm_work);
 	k_timer_user_data_set(&data->ss_timer, (void *)dev);
 
 	return 0;
