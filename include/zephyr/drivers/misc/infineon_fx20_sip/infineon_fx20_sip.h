@@ -97,7 +97,7 @@ int fx20_sip_unload(const struct device *dev, uint8_t port);
 int fx20_sip_enable(const struct device *dev);
 
 /**
- * Connect a data thread to a socket.
+ * Connect a data thread to a socket, before that socket is started.
  *
  * @param flag_on_data the thread's flag follows the data rather than the buffer
  * @param watermark, burst as the state machine's design wants them

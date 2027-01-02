@@ -312,11 +312,13 @@ static void rx_stop(const struct device *dev, const struct sip_channel *ch)
 	for (int i = 0; i <= ch->count; i++) {
 		const uint32_t state = sck_state(data, ch);
 
-		if (state == CY_HBDMA_SOCK_STATE_ACTIVE) {
-			(void)Cy_HBDma_SocketSetWrapUp(&data->hbdma, socket_id(ch));
-		} else if (state != 0U) { /* 0: it is fetching a descriptor */
+		if (state == CY_HBDMA_SOCK_STATE_STALL) {
 			break;
 		}
+		if (state == CY_HBDMA_SOCK_STATE_ACTIVE) {
+			(void)Cy_HBDma_SocketSetWrapUp(&data->hbdma, socket_id(ch));
+		}
+		/* In the others it is on its way, and may still have the buffer open */
 		k_busy_wait(WRAPUP_US);
 	}
 	(void)Cy_HBDma_SocketDisable(&data->hbdma, socket_id(ch));
@@ -660,8 +662,8 @@ void fx20_sip_set_event_callback(const struct device *dev, fx20_sip_event_cb_t c
 
 static bool buffer_ok(const void *buf, const uint32_t len)
 {
-	return fx20_in_buffer_ram(buf) && IS_ALIGNED(buf, 16) && len > 0U &&
-	       len <= FX20_SIP_MAX_SIZE;
+	return len > 0U && len <= FX20_SIP_MAX_SIZE && IS_ALIGNED(buf, 16) &&
+	       fx20_in_buffer_ram(buf) && fx20_in_buffer_ram((const uint8_t *)buf + len - 1U);
 }
 
 int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, uint32_t size,
@@ -674,7 +676,8 @@ int fx20_sip_rx_start(const struct device *dev, uint8_t socket, uint8_t *mem, ui
 	int err = 0;
 
 	if (socket >= FX20_SIP_SOCKETS || cb == NULL || count < 1U || count > DEPTH ||
-	    !buffer_ok(mem, size) || (size % 32U) != 0U) {
+	    !buffer_ok(mem, size) || (size % 32U) != 0U ||
+	    !fx20_in_buffer_ram(mem + count * size - 1U)) {
 		return -EINVAL;
 	}
 
